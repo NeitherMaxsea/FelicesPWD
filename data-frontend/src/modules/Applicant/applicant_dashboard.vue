@@ -6,6 +6,7 @@ import AppToast from '@/components/AppToast.vue'
 import ApplicantMyProfile from '@/modules/Applicant/applicant-myprofile.vue'
 import ApplicantNavbar from '@/modules/Applicant/applicant_navbar.vue'
 import ApplicantApplications from '@/modules/Applicant/applicant_applications.vue'
+import ApplicantContracts from '@/modules/Applicant/applicant_contracts.vue'
 import ApplicantFindJobs from '@/modules/Applicant/applicant_findjobs.vue'
 import ApplicantInterviews from '@/modules/Applicant/applicant_interviews.vue'
 import ApplicantSidebar from '@/modules/Applicant/applicant_sidebar.vue'
@@ -27,6 +28,13 @@ import {
   updateApplicantJobApplicationStatus,
 } from '@/lib/apply_jobs'
 import { saveBusinessInterviewSchedule, subscribeToApplicantInterviewSchedules } from '@/lib/business_interviews'
+import {
+  createContractSigningProviderSession,
+  markApplicantContractViewed,
+  signApplicantContractRecord,
+  subscribeToApplicantContracts,
+  syncContractSigningProviderStatus,
+} from '@/lib/contract_signing'
 import {
   saveBusinessAssessmentAssignmentRecord,
   subscribeToApplicantTrainingAssignments,
@@ -85,8 +93,14 @@ const selectedApplicantApplicationIds = ref([])
 const liveApplicantInterviewSchedules = ref([])
 const liveApplicantAssessmentAssignments = ref([])
 const liveApplicantTrainingAssignments = ref([])
+const liveApplicantContracts = ref([])
 const applicantJobDocumentStates = ref({})
 const activeApplicantInterviewActionId = ref('')
+const activeApplicantContractId = ref('')
+const activeApplicantContractSubmittingId = ref('')
+const activeApplicantProviderContractId = ref('')
+const applicantContractSignatureName = ref('')
+const applicantContractConsentChecked = ref(false)
 const isApplicantApplicationDeleteSubmitting = ref(false)
 const applicantProfileForm = ref({
   first_name: '',
@@ -123,6 +137,7 @@ let stopApplicantApplicationsSubscription = null
 let stopApplicantInterviewSchedulesSubscription = null
 let stopApplicantAssessmentAssignmentsSubscription = null
 let stopApplicantTrainingAssignmentsSubscription = null
+let stopApplicantContractsSubscription = null
 let stopApplicantJobDocumentStatesSubscription = null
 let stopAuthUserProfileSync = null
 let applicantAccessRealtimeTimerId = null
@@ -135,6 +150,7 @@ const APPLICANT_MODULE_LABELS = {
   'help-center': 'Help Center',
   'find-jobs': 'Find Jobs',
   applications: 'My Applications',
+  contracts: 'Contracts',
   interviews: 'Interviews',
   'technical-assessment': 'Technical Assessment',
 }
@@ -230,7 +246,7 @@ const canViewApplicantModule = (moduleId) => {
 }
 
 const resolveFirstAvailableApplicantSection = () => {
-  const preferredSections = ['overview', 'find-jobs', 'applications', 'technical-assessment', 'interviews', 'profile', 'settings']
+  const preferredSections = ['overview', 'find-jobs', 'applications', 'contracts', 'technical-assessment', 'interviews', 'profile', 'settings']
   return preferredSections.find((sectionId) => canViewApplicantModule(sectionId)) || 'overview'
 }
 
@@ -301,7 +317,7 @@ const openPersonalization = () => {
 
 const handleApplicantNotificationOpen = (notification) => {
   const targetSection = String(notification?.section || '').trim()
-  if (['applications', 'interviews', 'technical-assessment', 'find-jobs', 'overview', 'messages', 'profile', 'settings'].includes(targetSection)
+  if (['applications', 'contracts', 'interviews', 'technical-assessment', 'find-jobs', 'overview', 'messages', 'profile', 'settings'].includes(targetSection)
     && canViewApplicantModule(targetSection)) {
     activeSection.value = targetSection
     return
@@ -315,6 +331,7 @@ const applicantSidebarItemsCatalog = [
   { id: 'messages', label: 'Messages', icon: 'bi bi-chat-dots' },
   { id: 'find-jobs', label: 'Find Jobs', icon: 'bi bi-search' },
   { id: 'applications', label: 'My Applications', icon: 'bi bi-file-earmark-text' },
+  { id: 'contracts', label: 'Contracts', icon: 'bi bi-pen' },
   { id: 'technical-assessment', label: 'Technical Assessment', icon: 'bi bi-ui-checks-grid' },
   { id: 'interviews', label: 'Interviews', icon: 'bi bi-calendar-check' },
 ]
@@ -1924,6 +1941,44 @@ const mapApplicantApplicationRecord = (record) => {
   }
 }
 
+const formatApplicantContractStatusLabel = (value) => {
+  const normalizedStatus = String(value || '').trim().toLowerCase()
+  if (normalizedStatus === 'completed') return 'Completed'
+  if (normalizedStatus === 'applicant_signed') return 'Returned to Business'
+  if (normalizedStatus === 'sent') return 'Waiting for My Signature'
+  return 'Draft'
+}
+
+const formatApplicantContractStatusTone = (value) => {
+  const normalizedStatus = String(value || '').trim().toLowerCase()
+  if (normalizedStatus === 'completed') return 'success'
+  if (normalizedStatus === 'applicant_signed') return 'info'
+  if (normalizedStatus === 'sent') return 'warning'
+  return 'muted'
+}
+
+const formatApplicantContractDate = (value) => {
+  const parsedValue = Date.parse(String(value || '').trim())
+  if (!parsedValue) return ''
+
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: '2-digit',
+    year: 'numeric',
+  }).format(parsedValue)
+}
+
+const applicantContractRecords = computed(() =>
+  liveApplicantContracts.value.map((record) => ({
+    ...record,
+    statusLabel: formatApplicantContractStatusLabel(record?.status),
+    statusTone: formatApplicantContractStatusTone(record?.status),
+    sentAtLabel: formatApplicantContractDate(record?.sentAt),
+    applicantSignedAtLabel: formatApplicantContractDate(record?.applicantSignedAt),
+    businessSignedAtLabel: formatApplicantContractDate(record?.businessSignedAt),
+  })),
+)
+
 const mapApplicantAssessmentAssignmentRecord = (record) => {
   const questions = getApplicantAssessmentQuestions(record)
   const responses = normalizeApplicantAssessmentResponses(record?.responses || record?.assessmentResponses)
@@ -2479,6 +2534,88 @@ const handleDeleteApplicantApplications = async (applicationIds = []) => {
   }
 }
 
+const selectApplicantContract = async (contractId) => {
+  const normalizedContractId = String(contractId || '').trim()
+  if (!normalizedContractId) return
+
+  activeApplicantContractId.value = normalizedContractId
+  applicantContractConsentChecked.value = false
+
+  const matchedContract = applicantContractRecords.value.find((record) => String(record?.id || '').trim() === normalizedContractId) || null
+  if (!matchedContract || matchedContract.applicantViewedAt) return
+
+  try {
+    await markApplicantContractViewed(normalizedContractId)
+  } catch (error) {
+    console.warn('[applicant-contracts] Unable to mark contract as viewed.', error)
+  }
+}
+
+const signApplicantContract = async ({ contractId, signatureDataUrl } = {}) => {
+  const normalizedContractId = String(contractId || '').trim()
+  if (!normalizedContractId) return
+  if (activeApplicantContractSubmittingId.value) return
+
+  try {
+    activeApplicantContractSubmittingId.value = normalizedContractId
+    await signApplicantContractRecord(normalizedContractId, {
+      applicantSignatureName: applicantContractSignatureName.value,
+      applicantSignatureDataUrl: signatureDataUrl,
+      applicantConsentAccepted: applicantContractConsentChecked.value,
+    })
+    applicantContractConsentChecked.value = false
+    notify('Your signed contract was sent back to the business successfully.', 'success', 'Contract submitted')
+  } catch (error) {
+    notify(error instanceof Error ? error.message : 'Unable to sign this contract right now.', 'error')
+  } finally {
+    activeApplicantContractSubmittingId.value = ''
+  }
+}
+
+const openApplicantContractDigitalApiSigning = async (contractId) => {
+  const normalizedContractId = String(contractId || '').trim()
+  if (!normalizedContractId || activeApplicantProviderContractId.value) return
+
+  try {
+    activeApplicantProviderContractId.value = normalizedContractId
+    const session = await createContractSigningProviderSession({
+      contractId: normalizedContractId,
+      actorRole: 'applicant',
+      returnUrl: typeof window !== 'undefined' ? window.location.href : '',
+    })
+    const signingUrl = String(session?.signingUrl || '').trim()
+
+    if (!signingUrl) {
+      throw new Error('No digital signing URL was returned by the provider.')
+    }
+
+    if (typeof window !== 'undefined') {
+      window.open(signingUrl, '_blank', 'noopener,noreferrer')
+    }
+
+    notify('Digital signing page opened in a new tab. Finish signing there, then refresh the API status here.', 'success', 'Digital API opened')
+  } catch (error) {
+    notify(error instanceof Error ? error.message : 'Unable to open the digital signing API right now.', 'error')
+  } finally {
+    activeApplicantProviderContractId.value = ''
+  }
+}
+
+const refreshApplicantContractDigitalApiStatus = async (contractId) => {
+  const normalizedContractId = String(contractId || '').trim()
+  if (!normalizedContractId || activeApplicantProviderContractId.value) return
+
+  try {
+    activeApplicantProviderContractId.value = normalizedContractId
+    await syncContractSigningProviderStatus(normalizedContractId)
+    notify('Digital signing status refreshed from the provider.', 'success', 'Contract synced')
+  } catch (error) {
+    notify(error instanceof Error ? error.message : 'Unable to refresh the provider status right now.', 'error')
+  } finally {
+    activeApplicantProviderContractId.value = ''
+  }
+}
+
 const getLiveApplicantAssessmentAssignmentById = (assignmentId) =>
   liveApplicantAssessmentAssignments.value.find((record) =>
     String(record?.id || record?.applicationId || '').trim() === String(assignmentId || '').trim()) || null
@@ -2780,6 +2917,7 @@ const startApplicantRealtimeSubscriptions = (user) => {
   stopApplicantInterviewSchedulesSubscription?.()
   stopApplicantAssessmentAssignmentsSubscription?.()
   stopApplicantTrainingAssignmentsSubscription?.()
+  stopApplicantContractsSubscription?.()
 
   stopPublicJobsSubscription = subscribeToPublicJobs(
     (rows) => {
@@ -2836,6 +2974,20 @@ const startApplicantRealtimeSubscriptions = (user) => {
     },
     () => {
       liveApplicantTrainingAssignments.value = []
+    },
+  )
+
+  stopApplicantContractsSubscription = subscribeToApplicantContracts(
+    {
+      applicantId: String(user?.id || user?.uid || '').trim(),
+      applicantEmail: String(user?.email || '').trim().toLowerCase(),
+      applicationIds: liveApplicantApplications.value.map((record) => String(record?.id || '').trim()).filter(Boolean),
+    },
+    (records) => {
+      liveApplicantContracts.value = Array.isArray(records) ? records : []
+    },
+    () => {
+      liveApplicantContracts.value = []
     },
   )
 }
@@ -3107,6 +3259,7 @@ onMounted(() => {
   }
 
   authUser.value = user
+  applicantContractSignatureName.value = String(user?.name || '').trim()
   syncApplicantProfileForm(user)
   const normalizedDisability = String(
     user?.applicant_registration?.disability_type
@@ -3188,6 +3341,13 @@ watch(
   { deep: true },
 )
 
+watch(applicantContractRecords, (records) => {
+  const activeId = String(activeApplicantContractId.value || '').trim()
+  if (records.some((record) => String(record?.id || '').trim() === activeId)) return
+
+  activeApplicantContractId.value = String(records[0]?.id || '').trim()
+}, { immediate: true })
+
 watch(applicantTechnicalAssessmentRecords, (records) => {
   const recordIds = (Array.isArray(records) ? records : [])
     .map((record) => String(record?.id || '').trim())
@@ -3225,6 +3385,7 @@ onBeforeUnmount(() => {
   stopApplicantInterviewSchedulesSubscription?.()
   stopApplicantAssessmentAssignmentsSubscription?.()
   stopApplicantTrainingAssignmentsSubscription?.()
+  stopApplicantContractsSubscription?.()
   stopApplicantJobDocumentStatesSubscription?.()
 })
 </script>
@@ -3530,6 +3691,22 @@ onBeforeUnmount(() => {
             :is-deleting-applications="isApplicantApplicationDeleteSubmitting"
             @update:selected-application-ids="selectedApplicantApplicationIds = $event"
             @delete-selected-applications="handleDeleteApplicantApplications"
+          />
+
+          <ApplicantContracts
+            v-else-if="activeSection === 'contracts'"
+            :contracts="applicantContractRecords"
+            :active-contract-id="activeApplicantContractId"
+            :applicant-signature-name="applicantContractSignatureName"
+            :applicant-consent-checked="applicantContractConsentChecked"
+            :active-submitting-contract-id="activeApplicantContractSubmittingId"
+            :active-provider-contract-id="activeApplicantProviderContractId"
+            @select-contract="selectApplicantContract"
+            @update:applicant-signature-name="applicantContractSignatureName = $event"
+            @update:applicant-consent-checked="applicantContractConsentChecked = $event"
+            @sign-contract="signApplicantContract"
+            @open-provider-sign="openApplicantContractDigitalApiSigning"
+            @refresh-provider-status="refreshApplicantContractDigitalApiStatus"
           />
 
           <ApplicantTechnicalAssessment

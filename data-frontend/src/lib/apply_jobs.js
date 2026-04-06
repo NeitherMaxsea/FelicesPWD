@@ -30,14 +30,18 @@ const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value || {},
 const nowIso = () => new Date().toISOString()
 const uniqueTextValues = (values = []) => [...new Set(values.map((value) => text(value)).filter(Boolean))]
 const uniqueEmailValues = (values = []) => [...new Set(values.map((value) => normalizeEmail(value)).filter(Boolean))]
-const resolveAuthorizedUserIds = (fallbackValues = []) => {
-  const authUid = text(auth.currentUser?.uid)
-  return authUid ? [authUid] : uniqueTextValues(fallbackValues)
+const chunkValues = (values = [], size = 10) => {
+  const normalizedSize = Math.max(1, Number(size) || 10)
+  const chunks = []
+  for (let index = 0; index < values.length; index += normalizedSize) {
+    chunks.push(values.slice(index, index + normalizedSize))
+  }
+  return chunks
 }
-const resolveAuthorizedEmails = (fallbackValues = []) => {
-  const authEmail = normalizeEmail(auth.currentUser?.email)
-  return authEmail ? [authEmail] : uniqueEmailValues(fallbackValues)
-}
+const resolveAuthorizedUserIds = (fallbackValues = []) =>
+  uniqueTextValues([text(auth.currentUser?.uid), ...fallbackValues])
+const resolveAuthorizedEmails = (fallbackValues = []) =>
+  uniqueEmailValues([normalizeEmail(auth.currentUser?.email), ...fallbackValues])
 const timestampText = (value) => {
   if (!value) return ''
   if (typeof value === 'string') return value.trim()
@@ -89,26 +93,148 @@ const normalizeApplyJobRecord = (record = {}) => ({
   jobQualifications: normalizeTextArray(record.jobQualifications || record.qualifications || record?.job_snapshot?.qualifications),
   jobResponsibilities: normalizeTextArray(record.jobResponsibilities || record.responsibilities || record?.job_snapshot?.responsibilities),
   jobSnapshot: record?.jobSnapshot || record?.job_snapshot ? cloneJson(record.jobSnapshot || record.job_snapshot) : null,
-  workspaceOwnerId: text(record.workspaceOwnerId || record.workspace_owner_id),
-  workspaceOwnerEmail: normalizeEmail(record.workspaceOwnerEmail || record.workspace_owner_email),
-  workspaceOwnerName: text(record.workspaceOwnerName || record.workspace_owner_name || record.businessName || record.business_name),
-  applicantId: text(record.applicantId || record.applicant_id || record.userId || record.user_id),
-  applicantEmail: normalizeEmail(record.applicantEmail || record.applicant_email || record.email),
-  applicantName: text(record.applicantName || record.applicant_name || record.name),
+  workspaceOwnerId: text(
+    record.workspaceOwnerId
+    || record.workspace_owner_id
+    || record.owner_id
+    || record?.workspace_snapshot?.owner_id
+    || record?.workspace_owner_snapshot?.owner_id,
+  ),
+  workspaceOwnerEmail: normalizeEmail(
+    record.workspaceOwnerEmail
+    || record.workspace_owner_email
+    || record.owner_email
+    || record?.workspace_snapshot?.owner_email
+    || record?.workspace_owner_snapshot?.owner_email,
+  ),
+  workspaceOwnerName: text(
+    record.workspaceOwnerName
+    || record.workspace_owner_name
+    || record.owner_name
+    || record?.workspace_snapshot?.owner_name
+    || record?.workspace_owner_snapshot?.owner_name
+    || record.businessName
+    || record.business_name
+    || record.companyName
+    || record.company_name
+    || record?.job_snapshot?.company_name
+    || record?.job_snapshot?.business_name,
+  ),
+  applicantId: text(
+    record.applicantId
+    || record.applicant_id
+    || record.userId
+    || record.user_id
+    || record?.applicant_snapshot?.uid
+    || record?.applicant_profile_snapshot?.uid,
+  ),
+  applicantEmail: normalizeEmail(
+    record.applicantEmail
+    || record.applicant_email
+    || record.email
+    || record?.applicant_snapshot?.email
+    || record?.applicant_profile_snapshot?.email,
+  ),
+  applicantName: text(
+    record.applicantName
+    || record.applicant_name
+    || record.name
+    || record?.applicant_snapshot?.name
+    || record?.applicant_profile_snapshot?.name,
+  ),
   applicantAvatar: text(record.applicantAvatar || record.applicant_avatar || record.avatar || record.avatar_url),
-  applicantRole: text(record.applicantRole || record.applicant_role || record.role || 'Applicant'),
-  applicantDisability: text(record.applicantDisability || record.applicant_disability || record.disability_type),
-  applicantBarangay: text(record.applicantBarangay || record.applicant_barangay || record.address_barangay),
-  applicantLanguage: text(record.applicantLanguage || record.applicant_language || record.preferred_language),
-  applicantContactNumber: text(record.applicantContactNumber || record.applicant_contact_number || record.contact_number),
-  applicantSex: text(record.applicantSex || record.applicant_sex || record.sex),
-  applicantAge: text(record.applicantAge || record.applicant_age || record.age),
-  applicantBirthDate: text(record.applicantBirthDate || record.applicant_birth_date || record.birth_date),
-  applicantCity: text(record.applicantCity || record.applicant_city || record.address_city),
-  applicantProvince: text(record.applicantProvince || record.applicant_province || record.address_province),
-  applicantPresentAddress: text(record.applicantPresentAddress || record.applicant_present_address || record.present_address),
-  applicantProvincialAddress: text(record.applicantProvincialAddress || record.applicant_provincial_address || record.provincial_address),
-  applicantPwdId: text(record.applicantPwdId || record.applicant_pwd_id || record.pwd_id_number),
+  applicantRole: text(
+    record.applicantRole
+    || record.applicant_role
+    || record.role
+    || record?.applicant_snapshot?.role
+    || record?.applicant_profile_snapshot?.role
+    || 'Applicant',
+  ),
+  applicantDisability: text(
+    record.applicantDisability
+    || record.applicant_disability
+    || record.disability_type
+    || record?.applicant_snapshot?.disability_type
+    || record?.applicant_profile_snapshot?.disability_type,
+  ),
+  applicantBarangay: text(
+    record.applicantBarangay
+    || record.applicant_barangay
+    || record.address_barangay
+    || record?.applicant_snapshot?.barangay
+    || record?.applicant_profile_snapshot?.barangay,
+  ),
+  applicantLanguage: text(
+    record.applicantLanguage
+    || record.applicant_language
+    || record.preferred_language
+    || record?.applicant_snapshot?.preferred_language
+    || record?.applicant_profile_snapshot?.preferred_language,
+  ),
+  applicantContactNumber: text(
+    record.applicantContactNumber
+    || record.applicant_contact_number
+    || record.contact_number
+    || record?.applicant_snapshot?.contact_number
+    || record?.applicant_profile_snapshot?.contact_number,
+  ),
+  applicantSex: text(
+    record.applicantSex
+    || record.applicant_sex
+    || record.sex
+    || record?.applicant_snapshot?.sex
+    || record?.applicant_profile_snapshot?.sex,
+  ),
+  applicantAge: text(
+    record.applicantAge
+    || record.applicant_age
+    || record.age
+    || record?.applicant_snapshot?.age
+    || record?.applicant_profile_snapshot?.age,
+  ),
+  applicantBirthDate: text(
+    record.applicantBirthDate
+    || record.applicant_birth_date
+    || record.birth_date
+    || record?.applicant_snapshot?.birth_date
+    || record?.applicant_profile_snapshot?.birth_date,
+  ),
+  applicantCity: text(
+    record.applicantCity
+    || record.applicant_city
+    || record.address_city
+    || record?.applicant_snapshot?.city
+    || record?.applicant_profile_snapshot?.city,
+  ),
+  applicantProvince: text(
+    record.applicantProvince
+    || record.applicant_province
+    || record.address_province
+    || record?.applicant_snapshot?.province
+    || record?.applicant_profile_snapshot?.province,
+  ),
+  applicantPresentAddress: text(
+    record.applicantPresentAddress
+    || record.applicant_present_address
+    || record.present_address
+    || record?.applicant_snapshot?.present_address
+    || record?.applicant_profile_snapshot?.present_address,
+  ),
+  applicantProvincialAddress: text(
+    record.applicantProvincialAddress
+    || record.applicant_provincial_address
+    || record.provincial_address
+    || record?.applicant_snapshot?.provincial_address
+    || record?.applicant_profile_snapshot?.provincial_address,
+  ),
+  applicantPwdId: text(
+    record.applicantPwdId
+    || record.applicant_pwd_id
+    || record.pwd_id_number
+    || record?.applicant_snapshot?.pwd_id
+    || record?.applicant_profile_snapshot?.pwd_id,
+  ),
   interviewSchedule: text(record.interviewSchedule || record.interview_schedule),
   interviewDate: text(record.interviewDate || record.interview_date),
   interviewType: text(record.interviewType || record.interview_type || 'initial') || 'initial',
@@ -287,10 +413,13 @@ export const saveApplicantJobApplication = async (payload = {}) => {
   }
 }
 
-export const subscribeToBusinessJobApplications = (workspaceOwnerId, handleNext, handleError) => {
+export const subscribeToBusinessJobApplications = (workspaceOwnerOptions, handleNext, handleError) => {
   let isClosed = false
   const stopHandlers = []
   const recordsBySource = new Map()
+  const options = workspaceOwnerOptions && typeof workspaceOwnerOptions === 'object'
+    ? workspaceOwnerOptions
+    : { workspaceOwnerId: workspaceOwnerOptions }
   const emitRecords = () => {
     if (isClosed || typeof handleNext !== 'function') return
 
@@ -326,8 +455,21 @@ export const subscribeToBusinessJobApplications = (workspaceOwnerId, handleNext,
     .then(() => {
       if (isClosed) return
 
-      const workspaceOwnerIds = resolveAuthorizedUserIds([workspaceOwnerId])
-      if (!workspaceOwnerIds.length) {
+      const workspaceOwnerIds = resolveAuthorizedUserIds([
+        ...(Array.isArray(options?.workspaceOwnerIds) ? options.workspaceOwnerIds : []),
+        options?.workspaceOwnerId,
+        options?.ownerId,
+      ])
+      const workspaceOwnerEmails = resolveAuthorizedEmails([
+        ...(Array.isArray(options?.workspaceOwnerEmails) ? options.workspaceOwnerEmails : []),
+        options?.workspaceOwnerEmail,
+        options?.ownerEmail,
+      ])
+      const jobIds = uniqueTextValues([
+        ...(Array.isArray(options?.jobIds) ? options.jobIds : []),
+        options?.jobId,
+      ])
+      if (!workspaceOwnerIds.length && !workspaceOwnerEmails.length && !jobIds.length) {
         if (typeof handleNext === 'function') handleNext([])
         return
       }
@@ -338,6 +480,114 @@ export const subscribeToBusinessJobApplications = (workspaceOwnerId, handleNext,
           query(
             collection(db, APPLY_JOBS_COLLECTION),
             where('workspace_owner_id', '==', ownerId),
+          ),
+          (snapshot) => syncSnapshot(sourceKey, snapshot),
+          reportError,
+        ))
+      })
+
+      workspaceOwnerIds.forEach((ownerId) => {
+        const sourceKey = `workspace-owner-camel:${ownerId}`
+        stopHandlers.push(onSnapshot(
+          query(
+            collection(db, APPLY_JOBS_COLLECTION),
+            where('workspaceOwnerId', '==', ownerId),
+          ),
+          (snapshot) => syncSnapshot(sourceKey, snapshot),
+          reportError,
+        ))
+      })
+
+      workspaceOwnerIds.forEach((ownerId) => {
+        const sourceKey = `owner-id:${ownerId}`
+        stopHandlers.push(onSnapshot(
+          query(
+            collection(db, APPLY_JOBS_COLLECTION),
+            where('owner_id', '==', ownerId),
+          ),
+          (snapshot) => syncSnapshot(sourceKey, snapshot),
+          reportError,
+        ))
+      })
+
+      workspaceOwnerIds.forEach((ownerId) => {
+        const sourceKey = `workspace-owner-snapshot:${ownerId}`
+        stopHandlers.push(onSnapshot(
+          query(
+            collection(db, APPLY_JOBS_COLLECTION),
+            where('workspace_owner_snapshot.owner_id', '==', ownerId),
+          ),
+          (snapshot) => syncSnapshot(sourceKey, snapshot),
+          reportError,
+        ))
+      })
+
+      workspaceOwnerEmails.forEach((ownerEmail) => {
+        const sourceKey = `workspace-owner-email:${ownerEmail}`
+        stopHandlers.push(onSnapshot(
+          query(
+            collection(db, APPLY_JOBS_COLLECTION),
+            where('workspace_owner_email', '==', ownerEmail),
+          ),
+          (snapshot) => syncSnapshot(sourceKey, snapshot),
+          reportError,
+        ))
+      })
+
+      workspaceOwnerEmails.forEach((ownerEmail) => {
+        const sourceKey = `workspace-owner-email-camel:${ownerEmail}`
+        stopHandlers.push(onSnapshot(
+          query(
+            collection(db, APPLY_JOBS_COLLECTION),
+            where('workspaceOwnerEmail', '==', ownerEmail),
+          ),
+          (snapshot) => syncSnapshot(sourceKey, snapshot),
+          reportError,
+        ))
+      })
+
+      workspaceOwnerEmails.forEach((ownerEmail) => {
+        const sourceKey = `owner-email:${ownerEmail}`
+        stopHandlers.push(onSnapshot(
+          query(
+            collection(db, APPLY_JOBS_COLLECTION),
+            where('owner_email', '==', ownerEmail),
+          ),
+          (snapshot) => syncSnapshot(sourceKey, snapshot),
+          reportError,
+        ))
+      })
+
+      workspaceOwnerEmails.forEach((ownerEmail) => {
+        const sourceKey = `workspace-owner-snapshot-email:${ownerEmail}`
+        stopHandlers.push(onSnapshot(
+          query(
+            collection(db, APPLY_JOBS_COLLECTION),
+            where('workspace_owner_snapshot.owner_email', '==', ownerEmail),
+          ),
+          (snapshot) => syncSnapshot(sourceKey, snapshot),
+          reportError,
+        ))
+      })
+
+      chunkValues(jobIds, 10).forEach((jobIdChunk, chunkIndex) => {
+        const sourceKey = `job-id:${chunkIndex}`
+        stopHandlers.push(onSnapshot(
+          query(
+            collection(db, APPLY_JOBS_COLLECTION),
+            where('job_id', 'in', jobIdChunk),
+          ),
+          (snapshot) => syncSnapshot(sourceKey, snapshot),
+          reportError,
+        ))
+      })
+
+      chunkValues(jobIds, 10).forEach((jobIdChunk, chunkIndex) => {
+        const sourceKey = `job-id-camel:${chunkIndex}`
+        stopHandlers.push(onSnapshot(
+          query(
+            collection(db, APPLY_JOBS_COLLECTION),
+            where('jobId', 'in', jobIdChunk),
           ),
           (snapshot) => syncSnapshot(sourceKey, snapshot),
           reportError,
