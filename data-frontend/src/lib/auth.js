@@ -38,6 +38,10 @@ const DELETED_USER_HISTORY_COLLECTION = 'deleted_user_history'
 const ACTIVITY_LOGS_COLLECTION = 'activity_logs'
 const AUTH_USER_STORAGE_KEY = 'authUser'
 const AUTH_TOKEN_STORAGE_KEY = 'authToken'
+const AUTH_SESSION_PROFILE_REFRESH_KEY = 'authProfileRefreshAt'
+const AUTH_SESSION_APPROVAL_CHECK_KEY = 'authApprovalCheckAt'
+const AUTH_SESSION_LOGIN_KEY = 'authRecentLoginAt'
+const AUTH_SESSION_USER_KEY = 'authRecentLoginUserId'
 const ACCOUNT_PUBLIC_ID_CONFIG = {
   applicant: { prefix: 'PWD', start: 1, width: 3 },
   employer: { prefix: 'BUS', start: 101, width: 3 },
@@ -79,6 +83,19 @@ const getSessionStorage = () =>
 
 const getLocalStorage = () =>
   typeof window !== 'undefined' && window.localStorage ? window.localStorage : null
+
+const getSessionAuthMeta = (key) => getSessionStorage()?.getItem(key) || ''
+const setSessionAuthMeta = (key, value) => {
+  const sessionStore = getSessionStorage()
+  if (!sessionStore) return
+
+  if (value === null || value === undefined || value === '') {
+    sessionStore.removeItem(key)
+    return
+  }
+
+  sessionStore.setItem(key, String(value))
+}
 
 const writeAuthStorageValue = (key, value) => {
   const sessionStore = getSessionStorage()
@@ -152,6 +169,56 @@ const buildFallbackMemberEmployerId = (seed) => {
   return formatMemberEmployerId(MEMBER_EMPLOYER_ID_CONFIG.start + hash)
 }
 
+const createTimeoutError = (message) => {
+  const error = new Error(message)
+  error.code = 'timeout'
+  return error
+}
+
+const WORKSPACE_PERMISSION_SAVE_TIMEOUT_MS = 20000
+const WORKSPACE_PERMISSION_DIRECT_SAVE_TIMEOUT_MS = 10000
+const WORKSPACE_PERMISSION_AUTH_READY_TIMEOUT_MS = 4000
+
+const waitForPermissionSaveAuthReady = async (
+  message = 'Your session is still starting. Reload the page and try saving again.',
+) => {
+  if (text(auth.currentUser?.uid)) return
+
+  await withOperationTimeout(
+    waitForAuthReady(),
+    WORKSPACE_PERMISSION_AUTH_READY_TIMEOUT_MS,
+    message,
+  )
+
+  if (!text(auth.currentUser?.uid)) {
+    throw new Error(message)
+  }
+}
+
+const withOperationTimeout = async (promise, timeoutMs = 15000, message = 'The request timed out. Please try again.') => {
+  const targetPromise = Promise.resolve(promise)
+  const timerHost = typeof window !== 'undefined' && typeof window.setTimeout === 'function'
+    ? window
+    : globalThis
+
+  if (!timerHost || typeof timerHost.setTimeout !== 'function' || typeof timerHost.clearTimeout !== 'function') {
+    return await targetPromise
+  }
+
+  return await Promise.race([
+    targetPromise,
+    new Promise((_, reject) => {
+      const timeoutId = timerHost.setTimeout(() => {
+        reject(createTimeoutError(message))
+      }, timeoutMs)
+
+      targetPromise.finally(() => {
+        timerHost.clearTimeout(timeoutId)
+      })
+    }),
+  ])
+}
+
 const getFirebaseServiceErrorMessage = (error, fallback = '') => {
   const code = text(error?.code)
   const message = text(error?.message).toLowerCase()
@@ -220,35 +287,73 @@ const getFirebaseServiceErrorMessage = (error, fallback = '') => {
   return fallback
 }
 
+const JOB_POSTING_MODULE_ID = 'job-posting'
+const JOB_POST_APPROVAL_MODULE_ID = 'job-post-approval'
+
+const doesPermissionModuleExposeViewAccess = (module = {}) => {
+  const full = module?.permissions?.full === true
+  const edit = module?.permissions?.edit === true || full
+  return module?.permissions?.view === true || edit || full
+}
+
+const normalizeWorkflowSafePermissionModules = (modules = []) => {
+  const nextModules = (Array.isArray(modules) ? modules : [])
+    .map((module) =>
+      stripUndefined({
+        id: text(module?.id),
+        label: text(module?.label),
+        description: text(module?.description),
+        sectionId: text(module?.sectionId),
+        sectionLabel: text(module?.sectionLabel),
+        permissions: stripUndefined({
+          view: module?.permissions?.view === true,
+          edit: module?.permissions?.edit === true,
+          full: module?.permissions?.full === true,
+        }),
+      }))
+    .filter((module) => text(module?.id))
+
+  const jobPostingModule = nextModules.find((module) => text(module?.id) === JOB_POSTING_MODULE_ID) || null
+  const jobPostApprovalModule = nextModules.find((module) => text(module?.id) === JOB_POST_APPROVAL_MODULE_ID) || null
+
+  if (
+    doesPermissionModuleExposeViewAccess(jobPostingModule)
+    && doesPermissionModuleExposeViewAccess(jobPostApprovalModule)
+    && jobPostApprovalModule
+  ) {
+    jobPostApprovalModule.permissions = {
+      view: false,
+      edit: false,
+      full: false,
+    }
+  }
+
+  return nextModules
+}
+
 const normalizeWorkspacePermissionRoleSnapshot = (profile) => {
   const rawSnapshot =
     profile?.permissionRoleSnapshot
     || profile?.workspace_permission_role
     || profile?.permission_role_snapshot
+    || profile?.roleSnapshot
+    || (profile?.id && Array.isArray(profile?.modules) ? profile : null)
 
   if (!rawSnapshot || typeof rawSnapshot !== 'object' || Array.isArray(rawSnapshot)) {
     return null
   }
 
   return stripUndefined({
-    id: text(rawSnapshot.id || profile?.roleId || profile?.permissionRoleId),
-    name: text(rawSnapshot.name || profile?.permissionRoleName),
+    id: text(
+      rawSnapshot.id
+      || profile?.roleId
+      || profile?.permissionRoleId
+      || profile?.role_id
+      || profile?.permission_role_id,
+    ),
+    name: text(rawSnapshot.name || profile?.permissionRoleName || profile?.permission_role_name || profile?.role_name),
     color: text(rawSnapshot.color),
-    modules: Array.isArray(rawSnapshot.modules)
-      ? rawSnapshot.modules.map((module) =>
-          stripUndefined({
-            id: text(module?.id),
-            label: text(module?.label),
-            description: text(module?.description),
-            sectionId: text(module?.sectionId),
-            sectionLabel: text(module?.sectionLabel),
-            permissions: stripUndefined({
-              view: module?.permissions?.view === true,
-              edit: module?.permissions?.edit === true,
-              full: module?.permissions?.full === true,
-            }),
-          }))
-      : [],
+    modules: normalizeWorkflowSafePermissionModules(rawSnapshot.modules),
   })
 }
 
@@ -596,8 +701,17 @@ const mapProfileToStoredUser = (profile) => {
     email_verified: profile.email_verified === true,
     email_verified_at: text(profile.email_verified_at),
   }
-  const normalizedRoleId = text(profile.roleId || profile.permissionRoleId)
-  const normalizedPermissionRoleName = text(profile.permissionRoleName)
+  const normalizedRoleId = text(
+    profile.roleId
+    || profile.permissionRoleId
+    || profile.role_id
+    || profile.permission_role_id,
+  )
+  const normalizedPermissionRoleName = text(
+    profile.permissionRoleName
+    || profile.permission_role_name
+    || profile.role_name,
+  )
   const normalizedPermissionRoleSnapshot = normalizeWorkspacePermissionRoleSnapshot(profile)
   const normalizedWorkspacePermissionRoles = normalizeWorkspacePermissionRoles(profile)
   const workspaceOwnerId = text(profile.workspace_owner_id || profile.workspaceOwnerId)
@@ -616,6 +730,7 @@ const mapProfileToStoredUser = (profile) => {
 
   if (normalizedPermissionRoleSnapshot) {
     normalizedProfile.permissionRoleSnapshot = normalizedPermissionRoleSnapshot
+    normalizedProfile.roleSnapshot = cloneJson(normalizedPermissionRoleSnapshot)
     normalizedProfile.workspace_permission_role = cloneJson(normalizedPermissionRoleSnapshot)
   }
 
@@ -668,7 +783,8 @@ const mapProfileToStoredUser = (profile) => {
     const registration = cloneJson(profile.applicant_registration || {})
     normalizedProfile.applicant_registration = registration
     normalizedProfile.applicantRegistration = registration
-    normalizedProfile.avatar = text(profile.avatar || registration.avatar)
+    normalizedProfile.avatar = text(profile.avatar || profile.avatar_url || registration.avatar || registration.avatar_url)
+    normalizedProfile.avatar_url = text(profile.avatar_url || profile.avatar || registration.avatar_url || registration.avatar)
     normalizedProfile.avatar_path = text(profile.avatar_path || registration.avatar_path)
   }
 
@@ -677,8 +793,10 @@ const mapProfileToStoredUser = (profile) => {
     normalizedProfile.company_category = text(profile.company_category)
     normalizedProfile.company_location = text(profile.company_location)
     normalizedProfile.company_contact_number = text(profile.company_contact_number)
-    normalizedProfile.business_avatar = text(profile.business_avatar || profile.avatar)
-    normalizedProfile.avatar = text(profile.avatar || profile.business_avatar)
+    normalizedProfile.business_avatar = text(profile.business_avatar || profile.business_avatar_url || profile.avatar || profile.avatar_url)
+    normalizedProfile.business_avatar_url = text(profile.business_avatar_url || profile.business_avatar || profile.avatar_url || profile.avatar)
+    normalizedProfile.avatar = text(profile.avatar || profile.avatar_url || profile.business_avatar || profile.business_avatar_url)
+    normalizedProfile.avatar_url = text(profile.avatar_url || profile.avatar || profile.business_avatar_url || profile.business_avatar)
     normalizedProfile.business_avatar_path = text(profile.business_avatar_path || profile.avatar_path)
     normalizedProfile.avatar_path = text(profile.avatar_path || profile.business_avatar_path)
     normalizedProfile.business_contact_email = normalizeEmail(
@@ -692,8 +810,14 @@ const mapProfileToStoredUser = (profile) => {
 }
 
 const persistAuthSession = async (profile, firebaseUser = null) => {
-  const storedUser = mapProfileToStoredUser(profile)
+  const resolvedProfile = await resolveWorkspaceMemberSessionProfile(profile)
+  const storedUser = mapProfileToStoredUser(resolvedProfile)
   writeAuthStorageValue(AUTH_USER_STORAGE_KEY, JSON.stringify(storedUser))
+  const now = Date.now()
+  setSessionAuthMeta(AUTH_SESSION_PROFILE_REFRESH_KEY, now)
+  setSessionAuthMeta(AUTH_SESSION_APPROVAL_CHECK_KEY, now)
+  setSessionAuthMeta(AUTH_SESSION_LOGIN_KEY, now)
+  setSessionAuthMeta(AUTH_SESSION_USER_KEY, storedUser.id)
 
   if (firebaseUser) {
     const token = await firebaseUser.getIdToken()
@@ -834,7 +958,11 @@ const getProfileByUid = async (uid, options = {}) => {
   const dbInstance = options?.dbInstance || db
   await waitForScopedAuthReady(options?.authInstance || auth)
 
-  const snapshot = await getDoc(getUserDocRef(uid, dbInstance))
+  const [snapshot, employerSnapshot, applicantSnapshot] = await Promise.all([
+    getDoc(getUserDocRef(uid, dbInstance)),
+    getDoc(getEmployerDocRef(uid, dbInstance)),
+    getDoc(getApplicantRegistrationDocRef(uid, dbInstance)),
+  ])
   if (snapshot.exists()) {
     return {
       id: snapshot.id,
@@ -843,7 +971,6 @@ const getProfileByUid = async (uid, options = {}) => {
     }
   }
 
-  const employerSnapshot = await getDoc(getEmployerDocRef(uid, dbInstance))
   if (employerSnapshot.exists()) {
     return {
       ...toEmployerRecord({
@@ -854,7 +981,6 @@ const getProfileByUid = async (uid, options = {}) => {
     }
   }
 
-  const applicantSnapshot = await getDoc(getApplicantRegistrationDocRef(uid, dbInstance))
   if (!applicantSnapshot.exists()) return null
 
   return toApplicantProfileDocument({
@@ -1010,7 +1136,8 @@ const toApplicantRecord = (profile) => {
     pwd_id_number: text(registration.pwd_id_number),
     pwd_id_ocr_status: text(registration.pwd_id_ocr_status),
     pwd_id_ocr_message: text(registration.pwd_id_ocr_message),
-    avatar: text(profile.avatar || registration.avatar),
+    avatar: text(profile.avatar || profile.avatar_url || registration.avatar || registration.avatar_url),
+    avatar_url: text(profile.avatar_url || profile.avatar || registration.avatar_url || registration.avatar),
     avatar_path: text(profile.avatar_path || registration.avatar_path),
     profile_image_path: text(registration.profile_image_path),
     pwd_id_front_file_path: text(registration.pwd_id_front_file_path),
@@ -1068,8 +1195,10 @@ const toEmployerRecord = (profile) => ({
   company_verification_document_1_path: text(profile.company_verification_document_1_path),
   company_verification_document_2_path: text(profile.company_verification_document_2_path),
   company_verification_document_3_path: text(profile.company_verification_document_3_path),
-  business_avatar: text(profile.business_avatar || profile.avatar),
-  avatar: text(profile.avatar || profile.business_avatar),
+  business_avatar: text(profile.business_avatar || profile.business_avatar_url || profile.avatar || profile.avatar_url),
+  business_avatar_url: text(profile.business_avatar_url || profile.business_avatar || profile.avatar_url || profile.avatar),
+  avatar: text(profile.avatar || profile.avatar_url || profile.business_avatar || profile.business_avatar_url),
+  avatar_url: text(profile.avatar_url || profile.avatar || profile.business_avatar_url || profile.business_avatar),
   business_avatar_path: text(profile.business_avatar_path || profile.avatar_path),
   avatar_path: text(profile.avatar_path || profile.business_avatar_path),
   role: 'employer',
@@ -1386,6 +1515,10 @@ const createTemporaryScopedFirebaseContext = async (scopeLabel = 'scoped-session
 export const clearAuthSession = () => {
   writeAuthStorageValue(AUTH_TOKEN_STORAGE_KEY, null)
   writeAuthStorageValue(AUTH_USER_STORAGE_KEY, null)
+  setSessionAuthMeta(AUTH_SESSION_PROFILE_REFRESH_KEY, null)
+  setSessionAuthMeta(AUTH_SESSION_APPROVAL_CHECK_KEY, null)
+  setSessionAuthMeta(AUTH_SESSION_LOGIN_KEY, null)
+  setSessionAuthMeta(AUTH_SESSION_USER_KEY, null)
   void signOut(auth).catch(() => {})
 }
 
@@ -1408,7 +1541,73 @@ const syncStoredAuthUserWithProfile = (profile) => {
 
   const mappedProfile = mapProfileToStoredUser(profile)
   setStoredAuthUser(mappedProfile)
+  setSessionAuthMeta(AUTH_SESSION_PROFILE_REFRESH_KEY, Date.now())
+  if (text(mappedProfile?.approval_status)) {
+    setSessionAuthMeta(AUTH_SESSION_APPROVAL_CHECK_KEY, Date.now())
+  }
   return mappedProfile
+}
+
+const mergeWorkspaceMemberProfileWithOwnerRoles = (profile = {}, workspaceOwnerProfile = null) => {
+  const workspaceOwnerId = text(profile?.workspace_owner_id || profile?.workspaceOwnerId)
+  const isWorkspaceMember =
+    profile?.workspace_member === true
+    || Boolean(workspaceOwnerId && workspaceOwnerId !== text(profile?.id || profile?.uid))
+
+  if (!isWorkspaceMember) {
+    return profile
+  }
+
+  const ownerRoles = normalizeWorkspacePermissionRoles(workspaceOwnerProfile || {})
+  if (!ownerRoles.length) {
+    return profile
+  }
+
+  const assignedRoleId = text(
+    profile?.roleId
+    || profile?.permissionRoleId
+    || profile?.role_id
+    || profile?.permission_role_id
+    || profile?.permissionRoleSnapshot?.id
+    || profile?.permission_role_snapshot?.id
+    || profile?.roleSnapshot?.id
+    || profile?.workspace_permission_role?.id,
+  )
+  const matchedRole = ownerRoles.find((role) => role.id === assignedRoleId) || null
+
+  return stripUndefined({
+    ...profile,
+    workspace_permission_roles: cloneJson(ownerRoles),
+    workspacePermissionRoles: cloneJson(ownerRoles),
+    permissionRoleName: matchedRole?.name || text(profile?.permissionRoleName || profile?.permission_role_name || profile?.role_name),
+    permission_role_name: matchedRole?.name || text(profile?.permission_role_name || profile?.permissionRoleName || profile?.role_name),
+    role_name: matchedRole?.name || text(profile?.role_name || profile?.permissionRoleName || profile?.permission_role_name),
+    permissionRoleSnapshot: matchedRole || profile?.permissionRoleSnapshot || profile?.permission_role_snapshot || profile?.roleSnapshot,
+    permission_role_snapshot: matchedRole || profile?.permission_role_snapshot || profile?.permissionRoleSnapshot || profile?.roleSnapshot,
+    roleSnapshot: matchedRole || profile?.roleSnapshot || profile?.permissionRoleSnapshot || profile?.permission_role_snapshot,
+    workspace_permission_role: matchedRole || profile?.workspace_permission_role || profile?.permissionRoleSnapshot || profile?.roleSnapshot,
+  })
+}
+
+const resolveWorkspaceMemberSessionProfile = async (profile = null) => {
+  if (!profile || typeof profile !== 'object') return profile
+
+  const workspaceOwnerId = text(profile?.workspace_owner_id || profile?.workspaceOwnerId)
+  const profileId = text(profile?.id || profile?.uid)
+  const isWorkspaceMember =
+    profile?.workspace_member === true
+    || Boolean(workspaceOwnerId && workspaceOwnerId !== profileId)
+
+  if (!isWorkspaceMember || !workspaceOwnerId || workspaceOwnerId === profileId) {
+    return profile
+  }
+
+  try {
+    const workspaceOwnerProfile = await getProfileByUid(workspaceOwnerId)
+    return mergeWorkspaceMemberProfileWithOwnerRoles(profile, workspaceOwnerProfile)
+  } catch {
+    return profile
+  }
 }
 
 export const refreshStoredAuthUserProfile = async (uid = '') => {
@@ -1418,12 +1617,27 @@ export const refreshStoredAuthUserProfile = async (uid = '') => {
   const profile = await getProfileByUid(targetUid)
   if (!profile) return null
 
-  return syncStoredAuthUserWithProfile(profile)
+  const workspaceOwnerId = text(profile?.workspace_owner_id || profile?.workspaceOwnerId)
+  const isWorkspaceMember =
+    profile?.workspace_member === true
+    || Boolean(workspaceOwnerId && workspaceOwnerId !== targetUid)
+
+  if (!isWorkspaceMember || !workspaceOwnerId || workspaceOwnerId === targetUid) {
+    return syncStoredAuthUserWithProfile(profile)
+  }
+
+  const workspaceOwnerProfile = await getProfileByUid(workspaceOwnerId)
+  return syncStoredAuthUserWithProfile(
+    mergeWorkspaceMemberProfileWithOwnerRoles(profile, workspaceOwnerProfile),
+  )
 }
 
 export const subscribeToStoredAuthUserProfile = (handleNext, handleError) => {
   let isClosed = false
   let stopSnapshot = () => {}
+  let stopWorkspaceOwnerSnapshot = () => {}
+  let currentProfile = null
+  let currentWorkspaceOwnerProfile = null
 
   waitForAuthReady()
     .then(async () => {
@@ -1446,6 +1660,50 @@ export const subscribeToStoredAuthUserProfile = (handleNext, handleError) => {
       const profileDocRef = text(profile.__collection) === APPLICANT_REGISTRATION_COLLECTION
         ? getApplicantRegistrationDocRef(targetUid)
         : getUserDocRef(targetUid)
+      const emitStoredUserProfile = () => {
+        if (!currentProfile) {
+          if (typeof handleNext === 'function') handleNext(null)
+          return
+        }
+
+        const nextStoredUser = syncStoredAuthUserWithProfile(
+          mergeWorkspaceMemberProfileWithOwnerRoles(currentProfile, currentWorkspaceOwnerProfile),
+        )
+
+        if (typeof handleNext === 'function') handleNext(nextStoredUser)
+      }
+      const syncWorkspaceOwnerSnapshot = (nextProfile) => {
+        stopWorkspaceOwnerSnapshot()
+        stopWorkspaceOwnerSnapshot = () => {}
+        currentWorkspaceOwnerProfile = null
+
+        const workspaceOwnerId = text(nextProfile?.workspace_owner_id || nextProfile?.workspaceOwnerId)
+        const isWorkspaceMember =
+          nextProfile?.workspace_member === true
+          || Boolean(workspaceOwnerId && workspaceOwnerId !== targetUid)
+
+        if (!isWorkspaceMember || !workspaceOwnerId || workspaceOwnerId === targetUid) {
+          emitStoredUserProfile()
+          return
+        }
+
+        stopWorkspaceOwnerSnapshot = onSnapshot(
+          getUserDocRef(workspaceOwnerId),
+          (workspaceOwnerSnapshot) => {
+            currentWorkspaceOwnerProfile = workspaceOwnerSnapshot.exists()
+              ? {
+                  id: workspaceOwnerSnapshot.id,
+                  ...workspaceOwnerSnapshot.data(),
+                  __collection: USERS_COLLECTION,
+                }
+              : null
+            emitStoredUserProfile()
+          },
+          (error) => {
+            if (typeof handleError === 'function') handleError(error)
+          },
+        )
+      }
 
       stopSnapshot = onSnapshot(
         profileDocRef,
@@ -1455,13 +1713,13 @@ export const subscribeToStoredAuthUserProfile = (handleNext, handleError) => {
             return
           }
 
-          const nextStoredUser = syncStoredAuthUserWithProfile({
+          currentProfile = {
             id: snapshot.id,
             ...snapshot.data(),
             __collection: text(profile.__collection) || USERS_COLLECTION,
-          })
-
-          if (typeof handleNext === 'function') handleNext(nextStoredUser)
+          }
+          emitStoredUserProfile()
+          syncWorkspaceOwnerSnapshot(currentProfile)
         },
         (error) => {
           if (typeof handleError === 'function') handleError(error)
@@ -1475,6 +1733,7 @@ export const subscribeToStoredAuthUserProfile = (handleNext, handleError) => {
   return () => {
     isClosed = true
     stopSnapshot()
+    stopWorkspaceOwnerSnapshot()
   }
 }
 
@@ -1491,7 +1750,7 @@ export const subscribeToBusinessWorkspaceUsers = (workspaceOwnerId, handleNext, 
   const emitMergedWorkspaceUsers = () => {
     const mergedUsers = new Map()
 
-    for (const profile of [...directoryUsers, ...ownerUsers, ...ownerCamelUsers]) {
+    for (const profile of [...ownerUsers, ...ownerCamelUsers, ...directoryUsers]) {
       const normalizedProfile = mapProfileToStoredUser(profile)
       const profileId = text(normalizedProfile?.id)
       const profileEmail = normalizeEmail(normalizedProfile?.email)
@@ -1504,7 +1763,7 @@ export const subscribeToBusinessWorkspaceUsers = (workspaceOwnerId, handleNext, 
         ...previousProfile,
         ...normalizedProfile,
         id: profileId || previousProfile.id || profileEmail,
-        __collection: previousProfile.__collection || profile.__collection || WORKSPACE_USERS_SUBCOLLECTION,
+        __collection: profile.__collection || previousProfile.__collection || WORKSPACE_USERS_SUBCOLLECTION,
       })
     }
 
@@ -1822,7 +2081,8 @@ export const signInAccount = async ({ email, password }) => {
   }
 
   const storedUser = await persistAuthSession(profile, credential.user)
-  await recordSystemActivity({
+  // Keep the login redirect path snappy and let activity logging finish in the background.
+  void recordSystemActivity({
     action: 'auth.login',
     actionLabel: 'User signed in',
     description: `${storedUser.name || storedUser.email || 'User'} signed in.`,
@@ -2316,6 +2576,7 @@ export const createBusinessWorkspaceUserAccount = async (payload) => {
     }
   } catch (error) {
     const code = text(error?.code).toLowerCase()
+    const backendMessage = text(error?.message)
 
     if (error instanceof Error && error.message.startsWith('Please complete')) {
       throw error
@@ -2344,17 +2605,24 @@ export const createBusinessWorkspaceUserAccount = async (payload) => {
     }
 
     if (code === 'functions/invalid-argument' || code === 'functions/failed-precondition') {
-      throw new Error(text(error?.message) || 'Please review the workspace user details and try again.')
+      throw new Error(backendMessage || 'Please review the workspace user details and try again.')
+    }
+
+    if (code === 'functions/resource-exhausted') {
+      throw new Error(backendMessage || 'Firebase rate limits were reached. Please wait a moment, then try again.')
     }
 
     if (code === 'functions/internal' || code === 'internal') {
-      throw new Error('The workspace user could not be created right now. Check the deployed function logs, then try again.')
+      throw new Error(
+        backendMessage
+        || 'The workspace user could not be created right now. The backend function failed while processing the request.',
+      )
     }
 
     throw new Error(
       getFirebaseServiceErrorMessage(
         error,
-        text(error?.message) || 'Unable to create the workspace user right now.',
+        backendMessage || 'Unable to create the workspace user right now.',
       ),
     )
   }
@@ -2367,90 +2635,142 @@ export const saveBusinessWorkspacePermissions = async (payload = {}) => {
     .filter(Boolean)
   const selectedRoleId = text(payload?.selectedRoleId)
   const workspaceOwnerId = text(payload?.workspaceOwnerId)
-  const workspaceUsers = Array.isArray(payload?.workspaceUsers) ? payload.workspaceUsers : []
+  const workspaceUserCount = Math.max(0, Number(payload?.workspaceUserCount) || 0)
+  const activeUser = getStoredAuthUser()
+  const activeUserId = text(activeUser?.id || activeUser?.uid || auth.currentUser?.uid)
+  const activeUserWorkspaceOwnerId = text(activeUser?.workspace_owner_id || activeUser?.workspaceOwnerId)
+  const isWorkspaceMember =
+    activeUser?.workspace_member === true
+    || Boolean(activeUserWorkspaceOwnerId && activeUserWorkspaceOwnerId !== activeUserId)
+  const isOwnerManagedSave =
+    activeUserId
+    && workspaceOwnerId
+    && activeUserId === workspaceOwnerId
+    && !isWorkspaceMember
 
   if (!normalizedRoles.length) {
     throw new Error('Create at least one workspace permission role before saving.')
   }
 
-  try {
-    await waitForAuthReady()
-    const saveWorkspacePermissions = httpsCallable(cloudFunctions, 'saveBusinessWorkspacePermissions')
-    const result = await saveWorkspacePermissions({
-      roles: normalizedRoles,
-      selectedRoleId,
-      workspaceOwnerId,
-    })
-
-    return {
-      saved: result?.data?.saved === true,
-      selectedRoleId: text(result?.data?.selectedRoleId || selectedRoleId),
-      roles: Array.isArray(result?.data?.roles)
-        ? result.data.roles.map((role) =>
-            normalizeWorkspacePermissionRoleSnapshot({
-              roleId: role?.id,
-              permissionRoleId: role?.id,
-              permissionRoleName: role?.name,
-              permissionRoleSnapshot: role,
-            })).filter(Boolean)
-        : normalizedRoles.map((role) =>
-            normalizeWorkspacePermissionRoleSnapshot({
-              roleId: role?.id,
-              permissionRoleId: role?.id,
-              permissionRoleName: role?.name,
-              permissionRoleSnapshot: role,
-            })).filter(Boolean),
-      updatedWorkspaceUserCount: Number(result?.data?.updatedWorkspaceUserCount || 0),
-    }
-  } catch (error) {
+  const mapWorkspacePermissionSaveError = (error) => {
     const code = text(error?.code).toLowerCase()
 
     if (error instanceof Error && error.message.startsWith('Create at least one')) {
-      throw error
+      return error
     }
 
     if (code === 'functions/not-found') {
-      if (workspaceOwnerId) {
-        return await persistBusinessWorkspacePermissionsFallback({
-          workspaceOwnerId,
-          selectedRoleId,
-          roles: normalizedRoles,
-          workspaceUsers,
-        })
-      }
-      throw new Error('The saveBusinessWorkspacePermissions Firebase function is not deployed yet. Deploy your Functions first, then try saving permissions again.')
+      return new Error('The saveBusinessWorkspacePermissions Firebase function is not deployed yet. Deploy your Functions first, then try saving permissions again.')
     }
 
     if (code === 'functions/unauthenticated') {
-      throw new Error('Sign in again before saving workspace permissions.')
+      return new Error('Sign in again before saving workspace permissions.')
     }
 
     if (code === 'functions/permission-denied') {
-      throw new Error(text(error?.message) || 'Your account is not allowed to manage workspace permissions.')
+      return new Error(text(error?.message) || 'Your account is not allowed to manage workspace permissions.')
     }
 
     if (code === 'functions/invalid-argument' || code === 'functions/failed-precondition') {
-      throw new Error(text(error?.message) || 'Review the workspace permission roles, then try saving again.')
+      return new Error(text(error?.message) || 'Review the workspace permission roles, then try saving again.')
     }
 
-    if (code === 'functions/internal' || code === 'internal') {
-      if (workspaceOwnerId) {
-        return await persistBusinessWorkspacePermissionsFallback({
-          workspaceOwnerId,
-          selectedRoleId,
-          roles: normalizedRoles,
-          workspaceUsers,
-        })
-      }
-      throw new Error('Workspace permissions could not be saved right now. Check the deployed function logs, then try again.')
+    if (code === 'functions/internal' || code === 'internal' || code === 'timeout' || code === 'functions/deadline-exceeded') {
+      return new Error(text(error?.message) || 'Saving workspace permissions took too long. Please try again.')
     }
 
-    throw new Error(
+    return new Error(
       getFirebaseServiceErrorMessage(
         error,
         text(error?.message) || 'Unable to save workspace permissions right now.',
       ),
     )
+  }
+
+  const callWorkspacePermissionSave = async () => {
+    await waitForPermissionSaveAuthReady(
+      'Your session took too long to prepare. Reload the page and try saving permissions again.',
+    )
+    const saveWorkspacePermissions = httpsCallable(cloudFunctions, 'saveBusinessWorkspacePermissions')
+    const result = await withOperationTimeout(
+      saveWorkspacePermissions({
+        roles: normalizedRoles,
+        selectedRoleId,
+        workspaceOwnerId,
+        workspaceUserCount,
+      }),
+      WORKSPACE_PERMISSION_SAVE_TIMEOUT_MS,
+      'Saving workspace permissions took too long. Please try again.',
+    )
+
+    const returnedRoles = Array.isArray(result?.data?.roles)
+      ? result.data.roles.map((role) =>
+          normalizeWorkspacePermissionRoleSnapshot({
+            roleId: role?.id,
+            permissionRoleId: role?.id,
+            permissionRoleName: role?.name,
+            permissionRoleSnapshot: role,
+          })).filter(Boolean)
+      : normalizedRoles.map((role) =>
+          normalizeWorkspacePermissionRoleSnapshot({
+            roleId: role?.id,
+            permissionRoleId: role?.id,
+            permissionRoleName: role?.name,
+            permissionRoleSnapshot: role,
+          })).filter(Boolean)
+    const shouldPreserveRequestedRoles = shouldPreserveRequestedWorkspacePermissionRoles(
+      normalizedRoles,
+      returnedRoles,
+    )
+
+    if (shouldPreserveRequestedRoles && isOwnerManagedSave) {
+      try {
+        await withOperationTimeout(
+          persistBusinessWorkspacePermissionsFallback(directOwnerSavePayload),
+          WORKSPACE_PERMISSION_DIRECT_SAVE_TIMEOUT_MS,
+          'Saving workspace permissions took too long. Please try again.',
+        )
+      } catch (fallbackError) {
+        console.warn('Workspace permission approval safeguard fallback failed', fallbackError)
+      }
+    }
+
+    return {
+      saved: result?.data?.saved === true,
+      selectedRoleId: text(result?.data?.selectedRoleId || selectedRoleId),
+      roles: shouldPreserveRequestedRoles ? normalizedRoles : returnedRoles,
+      updatedWorkspaceUserCount: Number(result?.data?.updatedWorkspaceUserCount || 0),
+    }
+  }
+
+  const directOwnerSavePayload = {
+    workspaceOwnerId,
+    selectedRoleId,
+    workspaceUserCount,
+    workspaceUsers: Array.isArray(payload?.workspaceUsers) ? payload.workspaceUsers : [],
+    roles: normalizedRoles,
+  }
+
+  try {
+    return await callWorkspacePermissionSave()
+  } catch (error) {
+    if (!isOwnerManagedSave) {
+      throw mapWorkspacePermissionSaveError(error)
+    }
+
+    try {
+      await waitForPermissionSaveAuthReady(
+        'Your session took too long to prepare. Reload the page and try saving permissions again.',
+      )
+
+      return await withOperationTimeout(
+        persistBusinessWorkspacePermissionsFallback(directOwnerSavePayload),
+        WORKSPACE_PERMISSION_DIRECT_SAVE_TIMEOUT_MS,
+        'Saving workspace permissions took too long. Please try again.',
+      )
+    } catch (fallbackError) {
+      throw mapWorkspacePermissionSaveError(fallbackError)
+    }
   }
 }
 
@@ -2853,11 +3173,18 @@ export const updateApplicantProfileDetails = async (applicantId, payload = {}) =
   const currentRegistration = profile?.applicant_registration || {}
   const firstName = text(payload.first_name) || text(currentRegistration.first_name)
   const lastName = text(payload.last_name) || text(currentRegistration.last_name)
+  const shouldClearAvatar = payload?.clear_avatar === true || payload?.remove_avatar === true
+  const nextAvatar = shouldClearAvatar
+    ? ''
+    : text(payload.avatar) || text(profile.avatar || currentRegistration.avatar)
+  const nextAvatarPath = shouldClearAvatar
+    ? ''
+    : text(payload.avatar_path) || text(profile.avatar_path || currentRegistration.avatar_path)
 
   const nextProfile = await updateApplicantDocuments(applicantId, stripUndefined({
     name: `${firstName} ${lastName}`.trim() || text(profile.name) || 'Applicant',
-    avatar: text(payload.avatar) || text(profile.avatar || currentRegistration.avatar),
-    avatar_path: text(payload.avatar_path) || text(profile.avatar_path || currentRegistration.avatar_path),
+    avatar: nextAvatar,
+    avatar_path: nextAvatarPath,
     applicant_registration: {
       ...currentRegistration,
       first_name: firstName,
@@ -2888,8 +3215,8 @@ export const updateApplicantProfileDetails = async (applicantId, payload = {}) =
       salary_expectation: text(payload.salary_expectation) || text(currentRegistration.salary_expectation),
       skills_summary: text(payload.skills_summary) || text(currentRegistration.skills_summary),
       pwd_id_number: text(payload.pwd_id_number) || text(currentRegistration.pwd_id_number),
-      avatar: text(payload.avatar) || text(currentRegistration.avatar),
-      avatar_path: text(payload.avatar_path) || text(currentRegistration.avatar_path),
+      avatar: shouldClearAvatar ? '' : text(payload.avatar) || text(currentRegistration.avatar),
+      avatar_path: shouldClearAvatar ? '' : text(payload.avatar_path) || text(currentRegistration.avatar_path),
     },
   }))
 
@@ -2982,36 +3309,62 @@ export const updateEmployerApprovalStatus = async (employerId, payload) => {
 
 export const updateEmployerAdminDetails = async (employerId, payload = {}) => {
   await waitForAuthReady()
+  const currentProfile = await getProfileByUid(employerId)
+  if (!currentProfile) throw new Error('Failed to update business details.')
 
-  const profile = await updateEmployerDocuments(employerId, stripUndefined({
-    company_name: text(payload.company_name),
-    name: text(payload.name || payload.company_name),
-    company_contact_number: text(payload.company_contact_number),
-    company_location: text(payload.company_location),
-    company_category: text(payload.company_category),
-    business_contact_email: normalizeEmail(payload.business_contact_email),
-    business_avatar: text(payload.business_avatar || payload.avatar),
-    avatar: text(payload.avatar || payload.business_avatar),
-    business_avatar_path: text(payload.business_avatar_path || payload.avatar_path),
-    avatar_path: text(payload.avatar_path || payload.business_avatar_path),
+  const shouldClearAvatar = payload?.clear_avatar === true || payload?.remove_avatar === true
+  const nextCompanyName = text(payload.company_name) || text(currentProfile.company_name || currentProfile.name)
+  const nextName = text(payload.name || payload.company_name) || text(currentProfile.name || currentProfile.company_name)
+  const nextCompanyContactNumber = text(payload.company_contact_number) || text(currentProfile.company_contact_number)
+  const nextCompanyLocation = text(payload.company_location) || text(currentProfile.company_location)
+  const nextCompanyCategory = text(payload.company_category) || text(currentProfile.company_category)
+  const nextBusinessContactEmail = normalizeEmail(payload.business_contact_email) || normalizeEmail(currentProfile.business_contact_email) || normalizeEmail(currentProfile.email)
+  const nextBusinessAvatar = shouldClearAvatar
+    ? ''
+    : text(payload.business_avatar || payload.avatar)
+      || text(currentProfile.business_avatar || currentProfile.business_avatar_url || currentProfile.avatar || currentProfile.avatar_url)
+  const nextAvatar = shouldClearAvatar
+    ? ''
+    : text(payload.avatar || payload.business_avatar)
+      || text(currentProfile.avatar || currentProfile.avatar_url || currentProfile.business_avatar || currentProfile.business_avatar_url)
+  const nextBusinessAvatarPath = shouldClearAvatar
+    ? ''
+    : text(payload.business_avatar_path || payload.avatar_path)
+      || text(currentProfile.business_avatar_path || currentProfile.avatar_path)
+  const nextAvatarPath = shouldClearAvatar
+    ? ''
+    : text(payload.avatar_path || payload.business_avatar_path)
+      || text(currentProfile.avatar_path || currentProfile.business_avatar_path)
+
+  const updatedProfile = await updateEmployerDocuments(employerId, stripUndefined({
+    company_name: nextCompanyName,
+    name: nextName,
+    company_contact_number: nextCompanyContactNumber,
+    company_location: nextCompanyLocation,
+    company_category: nextCompanyCategory,
+    business_contact_email: nextBusinessContactEmail,
+    business_avatar: nextBusinessAvatar,
+    avatar: nextAvatar,
+    business_avatar_path: nextBusinessAvatarPath,
+    avatar_path: nextAvatarPath,
   }))
 
   const storedUser = getStoredAuthUser()
   if (storedUser?.id === employerId) {
-    setStoredAuthUser(mapProfileToStoredUser(profile))
+    setStoredAuthUser(mapProfileToStoredUser(updatedProfile))
   }
 
   await recordSystemActivity({
     action: 'account.employer.update',
     actionLabel: 'Business details updated',
-    description: `${text(profile.name) || 'Business'} details were updated by admin.`,
+    description: `${text(updatedProfile.name) || 'Business'} details were updated by admin.`,
     targetType: 'employer',
     targetId: employerId,
-    targetName: text(profile.name),
-    targetEmail: profile.email,
+    targetName: text(updatedProfile.name),
+    targetEmail: updatedProfile.email,
   })
 
-  return toEmployerRecord(profile)
+  return toEmployerRecord(updatedProfile)
 }
 
 export const updateEmployerSubscriptionState = async (employerId, payload = {}) => {
@@ -3092,32 +3445,119 @@ const normalizeAdminWorkspacePermissionRole = (role = {}, index = 0) => {
     id: roleId,
     name: text(role?.name || `Role ${index + 1}`),
     color: text(role?.color),
-    modules: Array.isArray(role?.modules)
-      ? role.modules
-        .map((module) => {
-          const moduleId = text(module?.id)
-          if (!moduleId) return null
-
-          return stripUndefined({
-            id: moduleId,
-            label: text(module?.label),
-            description: text(module?.description),
-            sectionId: text(module?.sectionId),
-            sectionLabel: text(module?.sectionLabel),
-            permissions: stripUndefined({
-              view: module?.permissions?.view === true,
-              edit: module?.permissions?.edit === true,
-              full: module?.permissions?.full === true,
-            }),
-          })
-        })
-        .filter(Boolean)
-      : [],
+    modules: normalizeWorkflowSafePermissionModules(role?.modules),
   })
 }
 
+const getWorkspacePermissionModuleAccess = (role = {}, moduleId = '') => {
+  const normalizedModuleId = text(moduleId)
+  if (!normalizedModuleId || !Array.isArray(role?.modules)) {
+    return {
+      view: false,
+      edit: false,
+      full: false,
+    }
+  }
+
+  const matchedModule = role.modules.find((module) => text(module?.id) === normalizedModuleId) || null
+  const full = matchedModule?.permissions?.full === true
+  const edit = matchedModule?.permissions?.edit === true || full
+  const view = matchedModule?.permissions?.view === true || edit || full
+
+  return {
+    view,
+    edit,
+    full,
+  }
+}
+
+const didWorkspaceRoleLoseJobPostApprovalAccess = (requestedRole = {}, savedRole = {}) => {
+  const requestedApprovalAccess = getWorkspacePermissionModuleAccess(requestedRole, JOB_POST_APPROVAL_MODULE_ID)
+  const savedApprovalAccess = getWorkspacePermissionModuleAccess(savedRole, JOB_POST_APPROVAL_MODULE_ID)
+
+  return requestedApprovalAccess.view && !savedApprovalAccess.view
+}
+
+const shouldPreserveRequestedWorkspacePermissionRoles = (requestedRoles = [], savedRoles = []) =>
+  (Array.isArray(requestedRoles) ? requestedRoles : []).some((requestedRole) => {
+    const requestedRoleId = text(requestedRole?.id)
+    if (!requestedRoleId) return false
+
+    const savedRole = (Array.isArray(savedRoles) ? savedRoles : []).find((role) => text(role?.id) === requestedRoleId) || null
+    if (!savedRole) return false
+
+    return didWorkspaceRoleLoseJobPostApprovalAccess(requestedRole, savedRole)
+  })
+
+const buildWorkspaceMemberPermissionRealtimeUpdate = ({
+  userProfile = {},
+  availableRoles = [],
+} = {}) => {
+  const matchedRole = (Array.isArray(availableRoles) ? availableRoles : []).find((role) =>
+    text(role?.id) === text(
+      userProfile.roleId
+      || userProfile.permissionRoleId
+      || userProfile.role_id
+      || userProfile.permission_role_id
+      || userProfile.permissionRoleSnapshot?.id
+      || userProfile.permission_role_snapshot?.id
+      || userProfile.roleSnapshot?.id
+      || userProfile.workspace_permission_role?.id,
+    )) || null
+  const assignedRoleId = text(
+    userProfile.roleId
+    || userProfile.permissionRoleId
+    || userProfile.role_id
+    || userProfile.permission_role_id
+    || matchedRole?.id,
+  )
+  const assignedRoleName = text(
+    matchedRole?.name
+    || userProfile.permissionRoleName
+    || userProfile.permission_role_name
+    || userProfile.role_name,
+  )
+  const profilePayload = stripUndefined({
+    roleId: assignedRoleId,
+    permissionRoleId: assignedRoleId,
+    role_id: assignedRoleId,
+    permission_role_id: assignedRoleId,
+    permissionRoleName: assignedRoleName,
+    permission_role_name: assignedRoleName,
+    role_name: assignedRoleName,
+    permissionRoleSnapshot: matchedRole ? cloneJson(matchedRole) : undefined,
+    permission_role_snapshot: matchedRole ? cloneJson(matchedRole) : undefined,
+    roleSnapshot: matchedRole ? cloneJson(matchedRole) : undefined,
+    workspace_permission_role: matchedRole ? cloneJson(matchedRole) : undefined,
+    workspace_permission_roles: cloneJson(availableRoles),
+    workspacePermissionRoles: cloneJson(availableRoles),
+    updated_at: nowIso(),
+  })
+  const directoryPayload = stripUndefined({
+    roleId: assignedRoleId,
+    permissionRoleId: assignedRoleId,
+    role_id: assignedRoleId,
+    permission_role_id: assignedRoleId,
+    permissionRoleName: assignedRoleName,
+    permission_role_name: assignedRoleName,
+    role_name: assignedRoleName,
+    roleSnapshot: matchedRole ? cloneJson(matchedRole) : undefined,
+    permissionRoleSnapshot: matchedRole ? cloneJson(matchedRole) : undefined,
+    workspace_permission_role: matchedRole ? cloneJson(matchedRole) : undefined,
+    updated_at: nowIso(),
+    updated_at_server: serverTimestamp(),
+  })
+
+  return {
+    profilePayload,
+    directoryPayload,
+  }
+}
+
 const persistBusinessWorkspacePermissionsFallback = async (payload = {}) => {
-  await waitForAuthReady()
+  await waitForPermissionSaveAuthReady(
+    'Your session took too long to prepare. Reload the page and try saving permissions again.',
+  )
 
   const workspaceOwnerId = text(payload?.workspaceOwnerId)
   if (!workspaceOwnerId) {
@@ -3135,44 +3575,62 @@ const persistBusinessWorkspacePermissionsFallback = async (payload = {}) => {
   const selectedRoleId = text(payload?.selectedRoleId)
   const selectedRole = normalizedRoles.find((role) => role.id === selectedRoleId) || normalizedRoles[0] || null
   const workspaceUsers = Array.isArray(payload?.workspaceUsers) ? payload.workspaceUsers : []
+  const updatedWorkspaceUserCount = Math.max(
+    0,
+    Number(payload?.workspaceUserCount)
+      || workspaceUsers.length,
+  )
 
-  const ownerBatch = writeBatch(db)
-  ownerBatch.set(getUserDocRef(workspaceOwnerId), stripUndefined({
+  const ownerUserPayload = stripUndefined({
     workspace_permission_roles: normalizedRoles,
+    workspacePermissionRoles: normalizedRoles,
     updated_at: nowIso(),
-  }), { merge: true })
-  ownerBatch.set(getEmployerDocRef(workspaceOwnerId), stripUndefined({
+  })
+  const ownerEmployerPayload = stripUndefined({
     workspace_permission_roles: normalizedRoles,
+    workspacePermissionRoles: normalizedRoles,
     updated_at: nowIso(),
-  }), { merge: true })
-  await ownerBatch.commit()
+  })
 
-  let updatedWorkspaceUserCount = 0
+  await withOperationTimeout(
+    setDoc(getUserDocRef(workspaceOwnerId), ownerUserPayload, { merge: true }),
+    WORKSPACE_PERMISSION_DIRECT_SAVE_TIMEOUT_MS,
+    'Saving workspace permissions took too long. Please try again.',
+  )
 
-  for (let index = 0; index < workspaceUsers.length; index += 125) {
+  void withOperationTimeout(
+    setDoc(getEmployerDocRef(workspaceOwnerId), ownerEmployerPayload, { merge: true }),
+    WORKSPACE_PERMISSION_DIRECT_SAVE_TIMEOUT_MS,
+    'Saving workspace permissions took too long. Please try again.',
+  ).catch((error) => {
+    console.error('Failed to mirror workspace permissions to employer profile', error)
+  })
+
+  for (let index = 0; index < workspaceUsers.length; index += 120) {
     const batch = writeBatch(db)
-    workspaceUsers.slice(index, index + 125).forEach((user) => {
-      const userId = text(user?.id || user?.uid)
+
+    workspaceUsers.slice(index, index + 120).forEach((workspaceUser) => {
+      const userId = text(workspaceUser?.id || workspaceUser?.uid)
       if (!userId) return
 
-      const assignedRoleId = text(user?.roleId || user?.permissionRoleId)
-      const matchedRole = normalizedRoles.find((role) => role.id === assignedRoleId) || null
+      const { profilePayload, directoryPayload } = buildWorkspaceMemberPermissionRealtimeUpdate({
+        userProfile: workspaceUser,
+        availableRoles: normalizedRoles,
+      })
 
-      batch.set(getWorkspaceUserDirectoryDocRef(workspaceOwnerId, userId), stripUndefined({
-        role_id: assignedRoleId,
-        role_name: matchedRole?.name || text(user?.roleName || user?.permissionRoleName),
-        roleSnapshot: matchedRole,
-        permissionRoleSnapshot: matchedRole,
-        workspace_permission_role: matchedRole,
-        updated_at: nowIso(),
-      }), { merge: true })
-
-      updatedWorkspaceUserCount += 1
+      batch.set(getUserDocRef(userId), profilePayload, { merge: true })
+      batch.set(getEmployerDocRef(userId), profilePayload, { merge: true })
+      batch.set(doc(getWorkspaceUserDirectoryCollectionRef(workspaceOwnerId), userId), directoryPayload, { merge: true })
     })
-    await batch.commit()
+
+    await withOperationTimeout(
+      batch.commit(),
+      WORKSPACE_PERMISSION_DIRECT_SAVE_TIMEOUT_MS,
+      'Saving workspace permissions took too long. Please try again.',
+    )
   }
 
-  await recordSystemActivity({
+  void recordSystemActivity({
     action: 'account.employer.permissions.business',
     actionLabel: 'Business permissions updated',
     description: `Business workspace permissions updated for ${workspaceOwnerId}.`,
@@ -3195,7 +3653,9 @@ const persistBusinessWorkspacePermissionsFallback = async (payload = {}) => {
 }
 
 export const updateAdminManagedBusinessWorkspacePermissions = async (payload = {}) => {
-  await waitForAuthReady()
+  await waitForPermissionSaveAuthReady(
+    'Your session took too long to prepare. Reload the page and try saving business permissions again.',
+  )
 
   const employerId = text(payload?.employerId)
   if (!employerId) {
@@ -3220,25 +3680,29 @@ export const updateAdminManagedBusinessWorkspacePermissions = async (payload = {
   const batch = writeBatch(db)
   const removedModules = getRemovedModuleEntries(previousSelectedRole?.modules, selectedRole?.modules)
   const nextRemovalNotices = buildModuleRemovalNotices(removedModules, 'business')
-  const affectedUserIds = [...new Set([
-    employerId,
-    ...workspaceUsers
+  const affectedWorkspaceUserIds = [...new Set(
+    workspaceUsers
       .filter((user) => text(user?.roleId || user?.permissionRoleId) === text(selectedRole?.id))
       .map((user) => text(user?.id || user?.uid))
       .filter(Boolean),
-  ])]
+  )]
+  const affectedUserIds = [...new Set([employerId, ...affectedWorkspaceUserIds])]
 
   if (nextRemovalNotices.length && affectedUserIds.length) {
-    const currentUserSnapshots = await Promise.all(
-      affectedUserIds.map(async (userId) => {
-        const snapshot = await getDoc(getUserDocRef(userId))
-        return {
-          userId,
-          notices: snapshot.exists()
-            ? snapshot.data()?.admin_module_access_notices || snapshot.data()?.adminModuleAccessNotices || []
-            : [],
-        }
-      }),
+    const currentUserSnapshots = await withOperationTimeout(
+      Promise.all(
+        affectedUserIds.map(async (userId) => {
+          const snapshot = await getDoc(getUserDocRef(userId))
+          return {
+            userId,
+            notices: snapshot.exists()
+              ? snapshot.data()?.admin_module_access_notices || snapshot.data()?.adminModuleAccessNotices || []
+              : [],
+          }
+        }),
+      ),
+      WORKSPACE_PERMISSION_SAVE_TIMEOUT_MS,
+      'Saving business permissions took too long. Please try again.',
     )
 
     currentUserSnapshots.forEach(({ userId, notices }) => {
@@ -3250,59 +3714,21 @@ export const updateAdminManagedBusinessWorkspacePermissions = async (payload = {
   }
 
   batch.set(getUserDocRef(employerId), stripUndefined({
-    roleId: selectedRole?.id || '',
-    permissionRoleId: selectedRole?.id || '',
     workspace_permission_roles: normalizedRoles,
-    permissionRoleName: selectedRole?.name,
-    permissionRoleSnapshot: selectedRole,
-    workspace_permission_role: selectedRole,
     updated_at: nowIso(),
   }), { merge: true })
 
   batch.set(getEmployerDocRef(employerId), stripUndefined({
-    role_id: selectedRole?.id || '',
-    permission_role_id: selectedRole?.id || '',
     workspace_permission_roles: normalizedRoles,
-    permission_role_name: selectedRole?.name,
-    permission_role_snapshot: selectedRole,
-    workspace_permission_role: selectedRole,
     updated_at: nowIso(),
   }), { merge: true })
+  await withOperationTimeout(
+    batch.commit(),
+    WORKSPACE_PERMISSION_SAVE_TIMEOUT_MS,
+    'Saving business permissions took too long. Please try again.',
+  )
 
-  let updatedWorkspaceUserCount = 0
-
-  workspaceUsers.forEach((user) => {
-    const userId = text(user?.id || user?.uid)
-    if (!userId) return
-
-    const assignedRoleId = text(user?.roleId || user?.permissionRoleId)
-    const matchedRole = normalizedRoles.find((role) => role.id === assignedRoleId) || null
-
-    batch.set(getUserDocRef(userId), stripUndefined({
-      roleId: assignedRoleId,
-      permissionRoleId: assignedRoleId,
-      workspace_permission_roles: normalizedRoles,
-      permissionRoleName: matchedRole?.name,
-      permissionRoleSnapshot: matchedRole,
-      workspace_permission_role: matchedRole,
-      updated_at: nowIso(),
-    }), { merge: true })
-
-    batch.set(getWorkspaceUserDirectoryDocRef(employerId, userId), stripUndefined({
-      role_id: assignedRoleId,
-      role_name: matchedRole?.name || text(user?.roleName || user?.permissionRoleName),
-      roleSnapshot: matchedRole,
-      permissionRoleSnapshot: matchedRole,
-      workspace_permission_role: matchedRole,
-      updated_at: nowIso(),
-    }), { merge: true })
-
-    updatedWorkspaceUserCount += 1
-  })
-
-  await batch.commit()
-
-  await recordSystemActivity({
+  void recordSystemActivity({
     action: 'account.employer.permissions.admin',
     actionLabel: 'Admin RBAC updated',
     description: `Admin updated RBAC for business ${employerId}.`,
@@ -3310,7 +3736,7 @@ export const updateAdminManagedBusinessWorkspacePermissions = async (payload = {
     targetId: employerId,
     metadata: {
       selected_role_id: selectedRole?.id || '',
-      updated_workspace_user_count: updatedWorkspaceUserCount,
+      updated_workspace_user_count: affectedWorkspaceUserIds.length,
       role_ids: normalizedRoles.map((role) => role.id),
       removed_module_ids: removedModules.map((module) => text(module?.id)).filter(Boolean),
       removal_effective_after_seconds: removedModules.length ? ADMIN_MODULE_REMOVAL_GRACE_SECONDS : 0,
@@ -3321,12 +3747,14 @@ export const updateAdminManagedBusinessWorkspacePermissions = async (payload = {
     saved: true,
     roles: normalizedRoles,
     selectedRoleId: selectedRole?.id || '',
-    updatedWorkspaceUserCount,
+    updatedWorkspaceUserCount: affectedWorkspaceUserIds.length,
   }
 }
 
 export const updateAdminManagedApplicantWorkspacePermissions = async (payload = {}) => {
-  await waitForAuthReady()
+  await waitForPermissionSaveAuthReady(
+    'Your session took too long to prepare. Reload the page and try saving applicant permissions again.',
+  )
 
   const applicantIds = [...new Set(
     (Array.isArray(payload?.applicantIds) ? payload.applicantIds : [])
@@ -3345,23 +3773,27 @@ export const updateAdminManagedApplicantWorkspacePermissions = async (payload = 
   const previousModules = normalizeAdminApplicantModuleAccess(payload?.previousModules)
   const removedModules = getRemovedModuleEntries(previousModules, nextModules)
   const nextRemovalNotices = buildModuleRemovalNotices(removedModules, 'applicant')
-  const currentUserSnapshots = await Promise.all(
-    applicantIds.map(async (applicantId) => {
-      const [userSnapshot, registrationSnapshot] = await Promise.all([
-        getDoc(getUserDocRef(applicantId)),
-        getDoc(getApplicantRegistrationDocRef(applicantId)),
-      ])
+  const currentUserSnapshots = await withOperationTimeout(
+    Promise.all(
+      applicantIds.map(async (applicantId) => {
+        const [userSnapshot, registrationSnapshot] = await Promise.all([
+          getDoc(getUserDocRef(applicantId)),
+          getDoc(getApplicantRegistrationDocRef(applicantId)),
+        ])
 
-      return {
-        applicantId,
-        userNotices: userSnapshot.exists()
-          ? userSnapshot.data()?.admin_module_access_notices || userSnapshot.data()?.adminModuleAccessNotices || []
-          : [],
-        registrationNotices: registrationSnapshot.exists()
-          ? registrationSnapshot.data()?.admin_module_access_notices || registrationSnapshot.data()?.adminModuleAccessNotices || []
-          : [],
-      }
-    }),
+        return {
+          applicantId,
+          userNotices: userSnapshot.exists()
+            ? userSnapshot.data()?.admin_module_access_notices || userSnapshot.data()?.adminModuleAccessNotices || []
+            : [],
+          registrationNotices: registrationSnapshot.exists()
+            ? registrationSnapshot.data()?.admin_module_access_notices || registrationSnapshot.data()?.adminModuleAccessNotices || []
+            : [],
+        }
+      }),
+    ),
+    WORKSPACE_PERMISSION_SAVE_TIMEOUT_MS,
+    'Saving applicant permissions took too long. Please try again.',
   )
   const batch = writeBatch(db)
 
@@ -3386,7 +3818,11 @@ export const updateAdminManagedApplicantWorkspacePermissions = async (payload = 
     }), { merge: true })
   })
 
-  await batch.commit()
+  await withOperationTimeout(
+    batch.commit(),
+    WORKSPACE_PERMISSION_SAVE_TIMEOUT_MS,
+    'Saving applicant permissions took too long. Please try again.',
+  )
 
   await recordSystemActivity({
     action: 'account.applicant.permissions.admin',

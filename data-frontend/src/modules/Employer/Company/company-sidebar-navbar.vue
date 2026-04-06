@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import mathLogo from '@/assets/math.png'
-import { clearAuthSession, getAccountApprovalStatus, getStoredAuthUser } from '@/lib/auth'
+import { clearAuthSession, getStoredAuthUser, normalizeEmployerOrganizationType } from '@/lib/auth'
 
 const router = useRouter()
 const authUser = ref(null)
@@ -16,23 +16,17 @@ const logout = async () => {
 
 onMounted(async () => {
   const user = getStoredAuthUser()
-  if (!user || user.role !== 'employer') {
+  const userRole = String(user?.role || '').trim().toLowerCase()
+  const employerType = normalizeEmployerOrganizationType(
+    user?.company_organization_type || user?.companyOrganizationType,
+  )
+
+  if (!user || userRole !== 'employer' || employerType !== 'company') {
     router.replace('/login')
     return
   }
 
   authUser.value = user
-
-  try {
-    const status = await getAccountApprovalStatus(user.email)
-    if (!status || status.status !== 'approved') {
-      clearAuthSession()
-      await router.replace('/login')
-    }
-  } catch {
-    clearAuthSession()
-    await router.replace('/login')
-  }
 })
 </script>
 

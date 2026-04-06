@@ -39,6 +39,7 @@ const DELETED_USER_HISTORY_COLLECTION = 'deleted_user_history'
 const REGISTRATION_OTP_COLLECTION = 'employer_registration'
 const JOBS_COLLECTION = 'jobs'
 const APPLY_JOBS_COLLECTION = 'apply_jobs'
+const ACTIVITY_LOGS_COLLECTION = 'activity_logs'
 const BUSINESS_INTERVIEW_SCHEDULES_COLLECTION = 'business_interview_schedules'
 const BUSINESS_APPLICANT_SCORE_COLLECTION = 'applicant_score_assessment'
 const BUSINESS_ASSESSMENT_TEMPLATE_COLLECTION = 'business_assessment_templates'
@@ -250,6 +251,14 @@ const parsePublicIdSequence = (value, prefix) => {
 
 const formatEmployerPublicId = (sequence) =>
   `${EMPLOYER_PUBLIC_ID_CONFIG.prefix}-${String(sequence).padStart(EMPLOYER_PUBLIC_ID_CONFIG.width, '0')}`
+const JOB_POSTING_MODULE_ID = 'job-posting'
+const JOB_POST_APPROVAL_MODULE_ID = 'job-post-approval'
+
+const doesPermissionModuleExposeViewAccess = (module = {}) => {
+  const full = module?.permissions?.full === true
+  const edit = module?.permissions?.edit === true || full
+  return module?.permissions?.view === true || edit || full
+}
 
 const buildFallbackEmployerPublicId = (seed) => {
   const normalizedSeed = text(seed || `employer-${Date.now()}`)
@@ -276,15 +285,41 @@ const generateNextEmployerPublicId = async () => {
   return formatEmployerPublicId(maxSequence + 1)
 }
 
+const normalizeWorkflowSafeRoleModules = (modules = []) => {
+  const normalizedModules = (Array.isArray(modules) ? modules : []).map((module) => ({
+    ...module,
+    permissions: stripUndefined({
+      view: module?.permissions?.view === true,
+      edit: module?.permissions?.edit === true,
+      full: module?.permissions?.full === true,
+    }),
+  }))
+
+  const jobPostingModule = normalizedModules.find((module) => text(module?.id) === JOB_POSTING_MODULE_ID) || null
+  const jobPostApprovalModule =
+    normalizedModules.find((module) => text(module?.id) === JOB_POST_APPROVAL_MODULE_ID) || null
+
+  if (
+    doesPermissionModuleExposeViewAccess(jobPostingModule)
+    && doesPermissionModuleExposeViewAccess(jobPostApprovalModule)
+    && jobPostApprovalModule
+  ) {
+    jobPostApprovalModule.permissions = {
+      view: false,
+      edit: false,
+      full: false,
+    }
+  }
+
+  return normalizedModules
+}
+
 const normalizeWorkspacePermissionRoleSnapshot = (role = {}, fallbackIndex = 0) => {
   const roleId = text(role?.id || role?.roleId || role?.permissionRoleId || `role-${fallbackIndex + 1}`)
   if (!roleId) return null
 
-  return stripUndefined({
-    id: roleId,
-    name: text(role?.name || role?.permissionRoleName || `Role ${fallbackIndex + 1}`),
-    color: text(role?.color),
-    modules: Array.isArray(role?.modules)
+  const normalizedModules = normalizeWorkflowSafeRoleModules(
+    Array.isArray(role?.modules)
       ? role.modules
         .map((module) => {
           const moduleId = text(module?.id)
@@ -305,6 +340,13 @@ const normalizeWorkspacePermissionRoleSnapshot = (role = {}, fallbackIndex = 0) 
         })
         .filter(Boolean)
       : [],
+  )
+
+  return stripUndefined({
+    id: roleId,
+    name: text(role?.name || role?.permissionRoleName || `Role ${fallbackIndex + 1}`),
+    color: text(role?.color),
+    modules: normalizedModules,
   })
 }
 
@@ -355,6 +397,48 @@ const resolveAssignedWorkspacePermissionRole = (profile = {}, availableRoles = [
   return roleSnapshot
 }
 
+const mergeWorkspaceMemberProfileWithOwnerRoles = (profile = {}, workspaceOwnerProfile = null) => {
+  const workspaceOwnerId = text(profile?.workspace_owner_id || profile?.workspaceOwnerId)
+  const isWorkspaceMember =
+    profile?.workspace_member === true
+    || Boolean(workspaceOwnerId && workspaceOwnerId !== text(profile?.id || profile?.uid))
+
+  if (!isWorkspaceMember) {
+    return profile
+  }
+
+  const ownerRoles = resolveProfileWorkspacePermissionRoles(workspaceOwnerProfile || {})
+  if (!ownerRoles.length) {
+    return profile
+  }
+
+  const assignedRoleId = text(
+    profile?.roleId
+    || profile?.permissionRoleId
+    || profile?.role_id
+    || profile?.permission_role_id
+    || profile?.permissionRoleSnapshot?.id
+    || profile?.workspace_permission_role?.id,
+  )
+  const matchedRole = ownerRoles.find((role) => role.id === assignedRoleId) || null
+  const nextRoleSnapshot = matchedRole || profile?.permissionRoleSnapshot || profile?.workspace_permission_role || profile?.permission_role_snapshot || null
+  const nextRoleName =
+    matchedRole?.name
+    || text(profile?.permissionRoleName || profile?.permission_role_name || profile?.role_name)
+
+  return stripUndefined({
+    ...profile,
+    workspace_permission_roles: cloneJson(ownerRoles),
+    workspacePermissionRoles: cloneJson(ownerRoles),
+    permissionRoleName: nextRoleName,
+    permission_role_name: nextRoleName,
+    role_name: nextRoleName || text(profile?.role_name),
+    permissionRoleSnapshot: nextRoleSnapshot,
+    permission_role_snapshot: nextRoleSnapshot,
+    workspace_permission_role: nextRoleSnapshot,
+  })
+}
+
 const mergeWorkspacePermissionRoles = (...roleSets) =>
   normalizeWorkspacePermissionRoles(roleSets.flatMap((roleSet) => (Array.isArray(roleSet) ? roleSet : [])))
 
@@ -370,6 +454,23 @@ const getWorkspaceModuleAccess = (role, moduleId) => {
   const view = roleModule?.permissions?.view === true || edit
   return { view, edit, full }
 }
+
+const hasBusinessWorkspaceModuleAccess = (profile = {}, moduleId = '', requireEdit = false) => {
+  const assignedRole = resolveAssignedWorkspacePermissionRole(profile)
+  const moduleAccess = getWorkspaceModuleAccess(assignedRole, moduleId)
+  return requireEdit ? moduleAccess.edit : moduleAccess.view
+}
+
+const canManageBusinessWorkspaceModule = (workspaceAccess = {}, moduleId = '', requireEdit = false) => {
+  if (workspaceAccess?.isAdmin || workspaceAccess?.isWorkspaceOwner) return true
+  return hasBusinessWorkspaceModuleAccess(workspaceAccess?.requesterProfile, moduleId, requireEdit)
+}
+
+const resolveProfileDisplayName = (profile = {}) =>
+  text(profile?.name)
+  || text(profile?.company_name || profile?.companyName)
+  || text(profile?.first_name ? `${profile.first_name} ${profile.last_name || ''}` : '')
+  || normalizeEmail(profile?.email)
 
 const loadProfileByUid = async (uid) => {
   const normalizedUid = text(uid)
@@ -397,7 +498,7 @@ const isWorkspaceMemberProfile = (profile = {}, requesterUid = '') => {
 
 const assertBusinessWorkspaceAccess = async (request, rawData = {}, moduleId = '', requireEdit = false) => {
   const requesterUid = assertSignedInRequest(request, 'Sign in before continuing.')
-  const requesterProfile = await loadProfileByUid(requesterUid)
+  let requesterProfile = await loadProfileByUid(requesterUid)
 
   if (!requesterProfile) {
     throw new HttpsError('permission-denied', 'Your account profile could not be loaded.')
@@ -416,14 +517,14 @@ const assertBusinessWorkspaceAccess = async (request, rawData = {}, moduleId = '
   }
 
   if (requesterRole !== 'employer') {
-    throw new HttpsError('permission-denied', 'Only business employer accounts can manage workspace users.')
+    throw new HttpsError('permission-denied', 'Only business employer accounts can access this business workspace.')
   }
 
   const requesterOrganizationType = normalizeOrganizationType(
     requesterProfile.company_organization_type || requesterProfile.companyOrganizationType,
   )
   if (requesterOrganizationType !== 'business') {
-    throw new HttpsError('permission-denied', 'Only business workspace accounts can manage workspace users.')
+    throw new HttpsError('permission-denied', 'Only business workspace accounts can access this business workspace.')
   }
 
   const profileWorkspaceOwnerId = text(requesterProfile.workspace_owner_id || requesterProfile.workspaceOwnerId || requesterUid)
@@ -433,11 +534,15 @@ const assertBusinessWorkspaceAccess = async (request, rawData = {}, moduleId = '
     throw new HttpsError('permission-denied', 'You do not have access to this business workspace.')
   }
 
+  const isWorkspaceMember = isWorkspaceMemberProfile(requesterProfile, requesterUid)
+  if (isWorkspaceMember && profileWorkspaceOwnerId && profileWorkspaceOwnerId !== requesterUid) {
+    const workspaceOwnerProfile = await loadProfileByUid(profileWorkspaceOwnerId)
+    requesterProfile = mergeWorkspaceMemberProfileWithOwnerRoles(requesterProfile, workspaceOwnerProfile)
+  }
+
   const isWorkspaceOwner = !isWorkspaceMemberProfile(requesterProfile, requesterUid)
   if (!isWorkspaceOwner && moduleId) {
-    const assignedRole = resolveAssignedWorkspacePermissionRole(requesterProfile)
-    const moduleAccess = getWorkspaceModuleAccess(assignedRole, moduleId)
-    const isAllowed = requireEdit ? moduleAccess.edit : moduleAccess.view
+    const isAllowed = hasBusinessWorkspaceModuleAccess(requesterProfile, moduleId, requireEdit)
 
     if (!isAllowed) {
       throw new HttpsError('permission-denied', 'Your account is not allowed to manage this workspace module.')
@@ -564,6 +669,62 @@ const buildWorkspaceDirectoryRecord = ({
     updated_at_server: admin.firestore.FieldValue.serverTimestamp(),
   })
 
+const buildWorkspaceMemberPermissionRealtimeUpdate = ({
+  userProfile = {},
+  availableRoles = [],
+} = {}) => {
+  const matchedRole = resolveAssignedWorkspacePermissionRole(userProfile, availableRoles)
+  const assignedRoleId = text(
+    userProfile.roleId
+    || userProfile.permissionRoleId
+    || userProfile.role_id
+    || userProfile.permission_role_id
+    || matchedRole?.id,
+  )
+  const assignedRoleName = text(
+    matchedRole?.name
+    || userProfile.permissionRoleName
+    || userProfile.permission_role_name
+    || userProfile.role_name,
+  )
+  const profilePayload = stripUndefined({
+    roleId: assignedRoleId,
+    permissionRoleId: assignedRoleId,
+    role_id: assignedRoleId,
+    permission_role_id: assignedRoleId,
+    permissionRoleName: assignedRoleName,
+    permission_role_name: assignedRoleName,
+    role_name: assignedRoleName,
+    permissionRoleSnapshot: matchedRole ? cloneJson(matchedRole) : undefined,
+    permission_role_snapshot: matchedRole ? cloneJson(matchedRole) : undefined,
+    roleSnapshot: matchedRole ? cloneJson(matchedRole) : undefined,
+    workspace_permission_role: matchedRole ? cloneJson(matchedRole) : undefined,
+    workspace_permission_roles: cloneJson(availableRoles),
+    workspacePermissionRoles: cloneJson(availableRoles),
+    updated_at: nowIso(),
+  })
+  const directoryPayload = stripUndefined({
+    roleId: assignedRoleId,
+    permissionRoleId: assignedRoleId,
+    role_id: assignedRoleId,
+    permission_role_id: assignedRoleId,
+    permissionRoleName: assignedRoleName,
+    permission_role_name: assignedRoleName,
+    role_name: assignedRoleName,
+    roleSnapshot: matchedRole ? cloneJson(matchedRole) : undefined,
+    permissionRoleSnapshot: matchedRole ? cloneJson(matchedRole) : undefined,
+    workspace_permission_role: matchedRole ? cloneJson(matchedRole) : undefined,
+    updated_at: nowIso(),
+    updated_at_server: admin.firestore.FieldValue.serverTimestamp(),
+  })
+
+  return {
+    matchedRole,
+    profilePayload,
+    directoryPayload,
+  }
+}
+
 const normalizeCallableJobRecord = (jobId, rawData = {}, requesterUid = '') => {
   const title = text(rawData?.title)
   const companyName = text(rawData?.companyName || rawData?.company_name)
@@ -592,7 +753,7 @@ const normalizeCallableJobRecord = (jobId, rawData = {}, requesterUid = '') => {
   const languages = Array.isArray(rawData?.languages)
     ? rawData.languages.map((entry) => text(entry)).filter(Boolean)
     : uniqueTextValues(text(rawData?.language).split(','))
-  const status = ['open', 'closed', 'draft'].includes(text(rawData?.status).toLowerCase())
+  const status = ['open', 'closed', 'draft', 'pending'].includes(text(rawData?.status).toLowerCase())
     ? text(rawData?.status).toLowerCase()
     : 'open'
 
@@ -651,10 +812,36 @@ const normalizeCallableJobRecord = (jobId, rawData = {}, requesterUid = '') => {
   }
 }
 
+const normalizeManagedJobStatus = (value) => {
+  const normalizedStatus = text(value).toLowerCase()
+  if (['open', 'closed', 'draft', 'pending'].includes(normalizedStatus)) return normalizedStatus
+  return 'open'
+}
+
+const normalizeJobApprovalAction = (value) => {
+  const normalizedAction = text(value).toLowerCase()
+  return normalizedAction === 'approve' ? 'approve' : ''
+}
+
+const canRequesterApprovePendingJob = ({ workspaceAccess = {}, existingJob = {} } = {}) => {
+  if (workspaceAccess?.isAdmin) return true
+  if (workspaceAccess?.isWorkspaceOwner) return false
+  if (!canManageBusinessWorkspaceModule(workspaceAccess, 'job-post-approval', true)) return false
+  return text(existingJob?.created_by) !== text(workspaceAccess?.requesterUid)
+}
+
 const publishBusinessJobPostHandler = async (rawData, request) => {
-  const requesterUid = assertSignedInRequest(request, 'Sign in again before publishing a job post.')
+  const workspaceAccess = await assertBusinessWorkspaceAccess(request, rawData, 'job-posting', true)
   const jobDocRef = db.collection(JOBS_COLLECTION).doc()
-  const jobRecord = normalizeCallableJobRecord(jobDocRef.id, rawData, requesterUid)
+  const jobRecord = normalizeCallableJobRecord(jobDocRef.id, {
+    ...rawData,
+    workspaceOwnerId: workspaceAccess.workspaceOwnerId,
+    employerId: workspaceAccess.requesterUid,
+    createdBy: workspaceAccess.requesterUid,
+    status: workspaceAccess.isAdmin || workspaceAccess.isWorkspaceOwner
+      ? normalizeManagedJobStatus(rawData?.status)
+      : 'pending',
+  }, workspaceAccess.requesterUid)
 
   await jobDocRef.set(jobRecord)
 
@@ -679,20 +866,50 @@ const updateBusinessJobPostHandler = async (rawData, request) => {
   }
 
   const existingJob = snapshot.data() || {}
-  const ownerIds = new Set([
-    text(existingJob.workspace_owner_id),
-    text(existingJob.created_by),
-    text(existingJob.employer_id),
-  ].filter(Boolean))
+  const workspaceAccess = await assertBusinessWorkspaceAccess(request, {
+    ...rawData,
+    workspaceOwnerId: text(existingJob.workspace_owner_id || rawData?.workspaceOwnerId || rawData?.workspace_owner_id),
+  })
+  const requestedStatus = normalizeManagedJobStatus(rawData?.status || existingJob.status)
+  const existingStatus = normalizeManagedJobStatus(existingJob.status)
+  const approvalAction = normalizeJobApprovalAction(rawData?.approvalAction || rawData?.approval_action)
+  const isApprovalRequest = approvalAction === 'approve' || (existingStatus === 'pending' && requestedStatus === 'open')
+  const canEditJobPosting = canManageBusinessWorkspaceModule(workspaceAccess, 'job-posting', true)
 
-  if (!ownerIds.has(requesterUid)) {
-    const { requesterRole } = await assertAdminRequest(request)
-    if (!ADMIN_ROLES.has(requesterRole)) {
-      throw new HttpsError('permission-denied', 'Your account is not allowed to update this job post.')
+  if (isApprovalRequest) {
+    if (!canRequesterApprovePendingJob({ workspaceAccess, existingJob })) {
+      throw new HttpsError(
+        'permission-denied',
+        text(existingJob.created_by) === text(workspaceAccess.requesterUid)
+          ? 'Your account cannot approve job posts that you submitted.'
+          : 'Your account is not allowed to approve this job post.',
+      )
     }
+  } else if (!canEditJobPosting) {
+    throw new HttpsError('permission-denied', 'Your account is not allowed to update this job post.')
   }
 
-  const jobRecord = normalizeCallableJobRecord(jobId, { ...existingJob, ...rawData }, requesterUid)
+  const jobRecord = normalizeCallableJobRecord(jobId, {
+    ...existingJob,
+    ...rawData,
+    workspaceOwnerId: text(existingJob.workspace_owner_id || workspaceAccess.workspaceOwnerId),
+    workspaceOwnerEmail: normalizeEmail(existingJob.workspace_owner_email || rawData?.workspaceOwnerEmail || rawData?.workspace_owner_email),
+    employerId: text(existingJob.employer_id || requesterUid),
+    createdBy: text(existingJob.created_by || requesterUid),
+    status: isApprovalRequest
+      ? 'open'
+      : !workspaceAccess.isAdmin
+        && !workspaceAccess.isWorkspaceOwner
+        && existingStatus === 'pending'
+        && requestedStatus !== 'pending'
+        ? 'pending'
+        : requestedStatus,
+  }, requesterUid)
+  if (isApprovalRequest) {
+    jobRecord.approved_by = requesterUid
+    jobRecord.approved_at = nowIso()
+    jobRecord.approved_by_name = resolveProfileDisplayName(workspaceAccess.requesterProfile)
+  }
   await jobDocRef.set(jobRecord, { merge: true })
 
   return {
@@ -701,7 +918,7 @@ const updateBusinessJobPostHandler = async (rawData, request) => {
 }
 
 const deleteBusinessJobPostHandler = async (rawData, request) => {
-  const requesterUid = assertSignedInRequest(request, 'Sign in again before deleting the job post.')
+  assertSignedInRequest(request, 'Sign in again before deleting the job post.')
   const jobId = text(rawData?.jobId)
 
   if (!jobId) {
@@ -719,18 +936,10 @@ const deleteBusinessJobPostHandler = async (rawData, request) => {
   }
 
   const existingJob = snapshot.data() || {}
-  const ownerIds = new Set([
-    text(existingJob.workspace_owner_id),
-    text(existingJob.created_by),
-    text(existingJob.employer_id),
-  ].filter(Boolean))
-
-  if (!ownerIds.has(requesterUid)) {
-    const { requesterRole } = await assertAdminRequest(request)
-    if (!ADMIN_ROLES.has(requesterRole)) {
-      throw new HttpsError('permission-denied', 'Your account is not allowed to delete this job post.')
-    }
-  }
+  await assertBusinessWorkspaceAccess(request, {
+    ...rawData,
+    workspaceOwnerId: text(existingJob.workspace_owner_id || rawData?.workspaceOwnerId || rawData?.workspace_owner_id),
+  }, 'job-posting', true)
 
   await jobDocRef.delete()
 
@@ -2115,8 +2324,23 @@ const createBusinessWorkspaceUserHandler = async (rawData, request) => {
     if (errorCode === 'auth/invalid-email') {
       throw new HttpsError('invalid-argument', 'Use a valid email address for the workspace user.')
     }
-    console.error('Workspace auth user creation failed', error)
-    throw new HttpsError('internal', 'The workspace user could not be created right now.')
+    if (errorCode === 'auth/operation-not-allowed') {
+      throw new HttpsError('failed-precondition', 'Email and password sign-in is not enabled for this Firebase project.')
+    }
+    if (errorCode === 'auth/insufficient-permission') {
+      throw new HttpsError('permission-denied', 'The deployed function does not have permission to create Auth users.')
+    }
+    if (errorCode === 'auth/quota-exceeded' || errorCode === 'auth/too-many-requests') {
+      throw new HttpsError('resource-exhausted', 'Firebase Auth rate limits were reached. Please wait and try again.')
+    }
+    console.error('Workspace auth user creation failed', {
+      workspaceOwnerId,
+      requesterUid,
+      email,
+      roleId,
+      error,
+    })
+    throw new HttpsError('internal', 'The workspace user could not be created right now because the backend Auth account creation failed.')
   }
 
   const createdAt = nowIso()
@@ -2293,8 +2517,14 @@ const createBusinessWorkspaceUserHandler = async (rawData, request) => {
 
     if (error instanceof HttpsError) throw error
 
-    console.error('Workspace user profile creation failed', error)
-    throw new HttpsError('internal', 'The workspace user could not be created right now.')
+    console.error('Workspace user profile creation failed', {
+      workspaceOwnerId,
+      requesterUid,
+      email,
+      roleId,
+      error,
+    })
+    throw new HttpsError('internal', 'The workspace user could not be created right now because the backend profile save failed.')
   }
 }
 
@@ -2314,72 +2544,47 @@ const saveBusinessWorkspacePermissionsHandler = async (rawData, request) => {
   const selectedRoleId = text(rawData?.selectedRoleId || normalizedRoles[0]?.id)
   const selectedRole = normalizedRoles.find((role) => role.id === selectedRoleId) || normalizedRoles[0] || null
   const workspaceUsers = await collectWorkspaceUserSnapshotsForOwner(workspaceOwnerId)
+  const workspaceUserCount = workspaceUsers.length || Math.max(0, Number(rawData?.workspaceUserCount) || 0)
   const ownerBatch = db.batch()
 
   ownerBatch.set(db.collection(USERS_COLLECTION).doc(workspaceOwnerId), {
     workspace_permission_roles: normalizedRoles,
+    workspacePermissionRoles: normalizedRoles,
     updated_at: nowIso(),
   }, { merge: true })
   ownerBatch.set(db.collection(EMPLOYERS_COLLECTION).doc(workspaceOwnerId), {
     workspace_permission_roles: normalizedRoles,
+    workspacePermissionRoles: normalizedRoles,
     updated_at: nowIso(),
   }, { merge: true })
   await ownerBatch.commit()
 
-  let updatedWorkspaceUserCount = 0
-  for (let index = 0; index < workspaceUsers.length; index += 125) {
+  const workspaceDirectoryCollection = db.collection(EMPLOYERS_COLLECTION)
+    .doc(workspaceOwnerId)
+    .collection(WORKSPACE_USERS_SUBCOLLECTION)
+
+  for (let index = 0; index < workspaceUsers.length; index += 120) {
     const batch = db.batch()
-    workspaceUsers.slice(index, index + 125).forEach((docSnapshot) => {
+
+    workspaceUsers.slice(index, index + 120).forEach((docSnapshot) => {
       const workspaceUser = {
         id: docSnapshot.id,
         ...docSnapshot.data(),
       }
-      const assignedRoleId = text(
-        workspaceUser.roleId
-        || workspaceUser.permissionRoleId
-        || workspaceUser.role_id
-        || workspaceUser.permission_role_id,
-      )
-      const matchedRole = normalizedRoles.find((role) => role.id === assignedRoleId) || null
-      const roleName = text(matchedRole?.name || workspaceUser.permissionRoleName || workspaceUser.role_name)
+      const { profilePayload, directoryPayload } = buildWorkspaceMemberPermissionRealtimeUpdate({
+        userProfile: workspaceUser,
+        availableRoles: normalizedRoles,
+      })
 
-      batch.set(db.collection(USERS_COLLECTION).doc(docSnapshot.id), {
-        workspace_permission_roles: normalizedRoles,
-        roleId: assignedRoleId,
-        permissionRoleId: assignedRoleId,
-        permissionRoleName: roleName,
-        permissionRoleSnapshot: matchedRole,
-        workspace_permission_role: matchedRole,
-        updated_at: nowIso(),
-      }, { merge: true })
-      batch.set(db.collection(EMPLOYERS_COLLECTION).doc(docSnapshot.id), {
-        workspace_permission_roles: normalizedRoles,
-        role_id: assignedRoleId,
-        permission_role_id: assignedRoleId,
-        permission_role_name: roleName,
-        permission_role_snapshot: matchedRole,
-        workspace_permission_role: matchedRole,
-        updated_at: nowIso(),
-      }, { merge: true })
-      batch.set(
-        db.collection(EMPLOYERS_COLLECTION).doc(workspaceOwnerId).collection(WORKSPACE_USERS_SUBCOLLECTION).doc(docSnapshot.id),
-        {
-          role_id: assignedRoleId,
-          role_name: roleName,
-          roleSnapshot: matchedRole,
-          permissionRoleSnapshot: matchedRole,
-          workspace_permission_role: matchedRole,
-          updated_at: nowIso(),
-          updated_at_server: admin.firestore.FieldValue.serverTimestamp(),
-        },
-        { merge: true },
-      )
-      updatedWorkspaceUserCount += 1
+      batch.set(db.collection(USERS_COLLECTION).doc(docSnapshot.id), profilePayload, { merge: true })
+      batch.set(db.collection(EMPLOYERS_COLLECTION).doc(docSnapshot.id), profilePayload, { merge: true })
+      batch.set(workspaceDirectoryCollection.doc(docSnapshot.id), directoryPayload, { merge: true })
     })
+
     await batch.commit()
   }
 
-  await recordSystemActivity({
+  void recordSystemActivity({
     requesterUid,
     requesterProfile,
     action: 'account.workspace.permissions',
@@ -2390,7 +2595,7 @@ const saveBusinessWorkspacePermissionsHandler = async (rawData, request) => {
     metadata: {
       role_ids: normalizedRoles.map((role) => role.id),
       selected_role_id: selectedRole?.id || '',
-      updated_workspace_user_count: updatedWorkspaceUserCount,
+      updated_workspace_user_count: workspaceUserCount,
     },
   })
 
@@ -2398,7 +2603,7 @@ const saveBusinessWorkspacePermissionsHandler = async (rawData, request) => {
     saved: true,
     roles: normalizedRoles,
     selectedRoleId: selectedRole?.id || '',
-    updatedWorkspaceUserCount,
+    updatedWorkspaceUserCount: workspaceUserCount,
   }
 }
 

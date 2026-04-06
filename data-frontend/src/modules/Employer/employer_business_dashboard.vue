@@ -1,7 +1,7 @@
 <script setup>
-import BusinessSidebarNavbar from '@/modules/Employer/Business/business-sidebar-navbar.vue'
+import BusinessWorkspaceFlow from '@/modules/Employer/Business/business-flow.vue'
 </script>
 
 <template>
-  <BusinessSidebarNavbar />
+  <BusinessWorkspaceFlow />
 </template>

@@ -224,6 +224,7 @@ let businessAccessRealtimeTimerId = null
 
 const premiumNavigationItems = [
   { id: 'job-posting', label: 'Job Posting', icon: 'bi bi-megaphone-fill' },
+  { id: 'job-post-approval', label: 'Job Post Approval', icon: 'bi bi-patch-check-fill' },
   { id: 'applicant-management', label: 'Applicant Management', icon: 'bi bi-people-fill' },
   { id: 'assessment-management', label: 'Assessment Management', icon: 'bi bi-ui-checks-grid' },
   { id: 'applicant-score', label: 'Applicant Score', icon: 'bi bi-bar-chart-fill' },
@@ -462,6 +463,10 @@ const sidebarGroups = computed(() => {
           label: 'Job Posting',
         },
         {
+          id: 'job-post-approval',
+          label: 'Job Post Approval',
+        },
+        {
           id: 'applicant-management',
           label: 'Applicant Management',
         },
@@ -694,6 +699,7 @@ const getSidebarItemIcon = (itemId = '') =>
   premiumNavigationItems.find((item) => item.id === itemId)?.icon
   || ({
     'job-posting': 'bi bi-megaphone-fill',
+    'job-post-approval': 'bi bi-patch-check-fill',
     'applicant-management': 'bi bi-people-fill',
     'user-overview': 'bi bi-people',
     'create-user': 'bi bi-person-plus-fill',
@@ -740,11 +746,20 @@ const selectedPaymentPhoneCountry = computed(() =>
 const staticBusinessSectionContent = {
   'job-posting': {
     title: 'Job Posting',
-    description: 'Create live job openings, publish them to the public landing page, and review your current business listings in one place.',
+    description: 'Create job openings, send workspace-created posts through approval, and manage every business listing in one place.',
     cards: [
       { title: 'Create New Listing', copy: 'Prepare a new opening with role details, setup, and qualification notes.' },
+      { title: 'Approval Workflow', copy: 'Workspace-created job posts stay pending until an approver or owner publishes them.' },
       { title: 'Manage Active Posts', copy: 'Review running vacancies and keep your listings updated for applicants.' },
-      { title: 'Post Performance', copy: 'Track how your business posts are performing and what needs attention next.' },
+    ],
+  },
+  'job-post-approval': {
+    title: 'Job Post Approval',
+    description: 'Review pending job posts submitted by workspace users and approve them before they go live.',
+    cards: [
+      { title: 'Pending Queue', copy: 'See which workspace-created job posts are still waiting for review.' },
+      { title: 'Approval Controls', copy: 'Approve ready job posts so they appear on the public landing page and search flow.' },
+      { title: 'Owner Oversight', copy: 'Keep business owners involved while separating drafting from final publishing.' },
     ],
   },
   'applicant-management': {
@@ -1349,7 +1364,10 @@ const jobPostPendingAction = ref({
 const jobPostingCompanyNameDisplay = computed(() =>
   String(profileForm.value.companyName || businessName.value || '').trim(),
 )
-const jobPostingPreviewStatusLabel = computed(() => normalizePostedJobStatus(jobPostingDraft.value.status))
+const jobPostingPreviewStatusLabel = computed(() =>
+  normalizePostedJobStatus(
+    !isEditingJobPost.value && !hasOwnerWorkspaceAccess.value ? 'pending' : jobPostingDraft.value.status,
+  ))
 const jobPostingCreatedPreview = new Intl.DateTimeFormat('en-US', {
   month: 'short',
   day: '2-digit',
@@ -1386,6 +1404,9 @@ const isSavingJobPost = ref(false)
 const isPostedJobsLoading = ref(false)
 const postedJobsSyncMessage = ref('')
 const postedJobs = ref([])
+const currentBusinessUserId = computed(() =>
+  String(authUser.value?.id || authUser.value?.uid || '').trim(),
+)
 let stopWorkspaceJobsSync = () => {}
 const toggleJobPostingDropdown = (dropdownId) => {
   jobPostingOpenDropdown.value = jobPostingOpenDropdown.value === dropdownId ? '' : dropdownId
@@ -1411,6 +1432,7 @@ const formatPostedJobDateLabel = (value, prefix = 'Posted') => {
 }
 const normalizePostedJobStatus = (status) => {
   const normalizedStatus = String(status || '').trim().toLowerCase()
+  if (normalizedStatus === 'pending') return 'Pending'
   if (normalizedStatus === 'closed') return 'Closed'
   if (normalizedStatus === 'draft') return 'Draft'
   return 'Open'
@@ -1439,6 +1461,10 @@ const createPostedJobRecord = (record = {}) => ({
   qualifications: Array.isArray(record.qualifications) ? record.qualifications.map((item) => String(item || '').trim()).filter(Boolean) : [],
   responsibilities: Array.isArray(record.responsibilities) ? record.responsibilities.map((item) => String(item || '').trim()).filter(Boolean) : [],
   status: normalizePostedJobStatus(record.status),
+  workspaceOwnerId: String(record.workspaceOwnerId || record.workspace_owner_id || '').trim(),
+  createdBy: String(record.createdBy || record.created_by || '').trim(),
+  approvedAt: String(record.approvedAt || record.approved_at || '').trim(),
+  approvedBy: String(record.approvedBy || record.approved_by || '').trim(),
   createdAt: String(record.createdAt || record.created_at || '').trim(),
   updatedAt: String(record.updatedAt || record.updated_at || '').trim(),
   updated: formatPostedJobDateLabel(record.updatedAt || record.updated_at || record.createdAt || record.created_at, 'Updated'),
@@ -1446,6 +1472,7 @@ const createPostedJobRecord = (record = {}) => ({
 })
 const postedJobsSummary = computed(() => {
   const openCount = postedJobs.value.filter((job) => String(job.status || '').trim().toLowerCase() === 'open').length
+  const pendingCount = postedJobs.value.filter((job) => String(job.status || '').trim().toLowerCase() === 'pending').length
   const draftCount = postedJobs.value.filter((job) => String(job.status || '').trim().toLowerCase() === 'draft').length
   const totalVacancies = postedJobs.value.reduce(
     (total, job) => total + (Math.max(1, Number(job.vacancies || 1) || 1)),
@@ -1454,6 +1481,7 @@ const postedJobsSummary = computed(() => {
 
   return {
     openCount,
+    pendingCount,
     draftCount,
     totalVacancies,
   }
@@ -1494,9 +1522,114 @@ const jobPostHighlights = computed(() => [
 const resolvePostedJobStatusClass = (status) => {
   const normalizedStatus = String(status || '').trim().toLowerCase()
   if (normalizedStatus === 'open') return 'is-open'
+  if (normalizedStatus === 'pending') return 'is-pending'
   if (normalizedStatus === 'draft') return 'is-draft'
   if (normalizedStatus === 'closed') return 'is-closed'
   return ''
+}
+const jobPostApprovalPendingAction = ref({
+  jobId: '',
+  action: '',
+})
+const resolvePendingJobPostCreator = (job = {}) => {
+  const creatorId = String(job.createdBy || '').trim()
+  const workspaceOwnerId = String(job.workspaceOwnerId || getWorkspaceOwnerDirectoryId()).trim()
+
+  if (creatorId && creatorId === workspaceOwnerId) {
+    return {
+      name: businessName.value,
+      email: businessEmail.value,
+      roleLabel: 'Business Owner',
+    }
+  }
+
+  const matchedWorkspaceUser = workspaceUserDirectory.value.find((user) => user.id === creatorId) || null
+  return {
+    name: String(matchedWorkspaceUser?.name || 'Workspace User').trim() || 'Workspace User',
+    email: String(matchedWorkspaceUser?.email || matchedWorkspaceUser?.gmail || '').trim().toLowerCase(),
+    roleLabel: String(
+      matchedWorkspaceUser?.roleSnapshot?.name
+      || getPermissionRoleById(matchedWorkspaceUser?.roleId)?.name
+      || 'Assigned Role',
+    ).trim() || 'Assigned Role',
+  }
+}
+const isPendingJobPostApprovalCandidate = (job = {}) =>
+  String(job.status || '').trim().toLowerCase() === 'pending'
+  && String(job.createdBy || '').trim()
+  && String(job.createdBy || '').trim() !== String(job.workspaceOwnerId || getWorkspaceOwnerDirectoryId()).trim()
+const pendingJobPostApprovals = computed(() =>
+  postedJobs.value
+    .filter((job) => isPendingJobPostApprovalCandidate(job))
+    .map((job) => {
+      const creator = resolvePendingJobPostCreator(job)
+      const isSelfSubmitted = String(job.createdBy || '').trim() === currentBusinessUserId.value
+
+      return {
+        ...job,
+        creatorName: creator.name,
+        creatorEmail: creator.email,
+        creatorRoleLabel: creator.roleLabel,
+        submitted: formatPostedJobDateLabel(job.createdAt || job.updatedAt, 'Submitted'),
+        isSelfSubmitted,
+        canApprove: canEditBusinessModule('job-post-approval') && !isSelfSubmitted,
+      }
+    }),
+)
+const isJobPostApprovalPending = (jobId) =>
+  jobPostApprovalPendingAction.value.jobId === String(jobId || '').trim()
+const approvePendingJobPost = async (jobId) => {
+  if (!canEditBusinessModule('job-post-approval')) {
+    showPaymentToast('Your role has view-only access for Job Post Approval.', 'warning')
+    return
+  }
+
+  const normalizedJobId = String(jobId || '').trim()
+  const selectedJob = pendingJobPostApprovals.value.find((job) => job.id === normalizedJobId)
+
+  if (!selectedJob) {
+    showPaymentToast('That pending job post could not be found.', 'error')
+    return
+  }
+
+  if (!selectedJob.canApprove) {
+    showPaymentToast('Another approver or the business owner needs to publish this job post.', 'warning')
+    return
+  }
+
+  showPaymentConfirmationToast({
+    title: 'Approve Job Post',
+    message: `Approve "${selectedJob.title}" and publish it to the public job feed?`,
+    confirmLabel: 'Approve & Publish',
+    confirmVariant: 'primary',
+    onConfirm: async () => {
+      try {
+        jobPostApprovalPendingAction.value = {
+          jobId: normalizedJobId,
+          action: 'approve',
+        }
+        await updateBusinessJobPost(normalizedJobId, {
+          status: 'open',
+          approvalAction: 'approve',
+          workspaceOwnerId: selectedJob.workspaceOwnerId || getWorkspaceOwnerDirectoryId(),
+        })
+        showPaymentToast(`"${selectedJob.title}" is now approved and live.`, 'success')
+      } catch (error) {
+        showPaymentToast(error instanceof Error ? error.message : 'Unable to approve the job post right now.', 'error')
+      } finally {
+        jobPostApprovalPendingAction.value = {
+          jobId: '',
+          action: '',
+        }
+      }
+    },
+  })
+}
+const openPendingJobPostReview = (jobId) => {
+  if (!canViewBusinessModule('job-posting')) return
+  startEditingJobPost(jobId)
+  activeSection.value = 'job-posting'
+  activeSidebarGroup.value = 'recruitment'
 }
 const isEditingJobPost = computed(() => Boolean(String(editingJobPostId.value || '').trim()))
 const createJobPostingDraftFromRecord = (job = {}) => ({
@@ -2156,6 +2289,8 @@ const saveStaticEmployee = async () => {
   }
 }
 const permissionRoleColorPalette = ['#5865f2', '#57f287', '#faa61a', '#eb459e', '#3ba55d', '#f04747', '#5d7cff']
+const JOB_POSTING_MODULE_ID = 'job-posting'
+const JOB_POST_APPROVAL_MODULE_ID = 'job-post-approval'
 const permissionModuleSections = [
   {
     id: 'general-system',
@@ -2171,6 +2306,7 @@ const permissionModuleSections = [
     icon: 'bi bi-briefcase-fill',
     modules: [
       { id: 'job-posting', label: 'Job Posting', description: 'Create and manage job opportunities.' },
+      { id: 'job-post-approval', label: 'Job Post Approval', description: 'Approve pending job posts submitted by workspace users.' },
       { id: 'applicant-management', label: 'Applicant Management', description: 'Review applicants and move them through recruitment.' },
     ],
   },
@@ -2241,9 +2377,31 @@ const normalizePermissionModulePermissions = (permissions = {}, legacyEnabled = 
     full,
   }
 }
+const disablePermissionModule = (module) => {
+  if (!module?.permissions) return module
+
+  module.permissions.view = false
+  module.permissions.edit = false
+  module.permissions.full = false
+  return module
+}
+const applyPermissionRoleWorkflowRules = (modules = []) => {
+  const nextModules = (Array.isArray(modules) ? modules : []).map((module) => ({
+    ...module,
+    permissions: normalizePermissionModulePermissions(module?.permissions),
+  }))
+  const jobPostingModule = nextModules.find((module) => module.id === JOB_POSTING_MODULE_ID) || null
+  const jobPostApprovalModule = nextModules.find((module) => module.id === JOB_POST_APPROVAL_MODULE_ID) || null
+
+  if (jobPostingModule?.permissions?.view && jobPostApprovalModule?.permissions?.view) {
+    disablePermissionModule(jobPostApprovalModule)
+  }
+
+  return nextModules
+}
 const createPermissionRoleColor = (index = 0) => permissionRoleColorPalette[index % permissionRoleColorPalette.length]
 const createPermissionModules = (storedModules = []) =>
-  permissionModuleCatalog.map((meta) => {
+  applyPermissionRoleWorkflowRules(permissionModuleCatalog.map((meta) => {
     const legacyUserManagementModule = Array.isArray(storedModules)
       ? storedModules.find((module) => module?.id === 'employees')
       : null
@@ -2263,7 +2421,7 @@ const createPermissionModules = (storedModules = []) =>
         Boolean(storedModule?.enabled),
       ),
     }
-  })
+  }))
 const createPermissionRoleRecord = (role = {}, index = 0) => ({
   id: String(role?.id || `role-${Date.now()}-${index}`),
   name: String(role?.name || `Role ${index + 1}`).trim() || `Role ${index + 1}`,
@@ -2271,7 +2429,7 @@ const createPermissionRoleRecord = (role = {}, index = 0) => ({
   modules: createPermissionModules(role?.modules),
 })
 const createPermissionModulePreset = (enabledModuleIds = [], fullAccess = false) =>
-  permissionModuleCatalog.map((module) => ({
+  applyPermissionRoleWorkflowRules(permissionModuleCatalog.map((module) => ({
     id: module.id,
     permissions: enabledModuleIds.includes(module.id)
       ? {
@@ -2284,7 +2442,7 @@ const createPermissionModulePreset = (enabledModuleIds = [], fullAccess = false)
           edit: false,
           full: false,
         },
-  }))
+  })))
 const createDefaultPermissionRoles = () => [
   createPermissionRoleRecord({
     id: 'role-administrator',
@@ -2299,6 +2457,7 @@ const createDefaultPermissionRoles = () => [
     modules: createPermissionModulePreset([
       'dashboard',
       'job-posting',
+      'job-post-approval',
       'applicant-management',
       'assessment-management',
       'applicant-score',
@@ -2450,11 +2609,32 @@ const currentWorkspacePermissionUser = computed(() => {
     String(user.email || user.gmail || '').trim().toLowerCase() === normalizedEmail,
   ) || null
 })
-const isCurrentWorkspaceMember = computed(() =>
-  authUser.value?.workspace_member === true
-  || Boolean(String(authUser.value?.workspace_owner_id || authUser.value?.workspaceOwnerId || '').trim()),
-)
+const isCurrentWorkspaceMember = computed(() => {
+  const currentUserId = String(authUser.value?.id || authUser.value?.uid || '').trim()
+  const workspaceOwnerId = String(authUser.value?.workspace_owner_id || authUser.value?.workspaceOwnerId || '').trim()
+  return authUser.value?.workspace_member === true || Boolean(workspaceOwnerId && workspaceOwnerId !== currentUserId)
+})
 const currentWorkspacePermissionRoleId = computed(() => {
+  if (!isCurrentWorkspaceMember.value) {
+    return ''
+  }
+
+  const matchedWorkspaceUser = currentWorkspacePermissionUser.value
+  if (matchedWorkspaceUser && String(matchedWorkspaceUser.status || '').trim().toLowerCase() === 'disabled') {
+    return '__disabled__'
+  }
+
+  if (isCurrentWorkspaceMember.value && matchedWorkspaceUser) {
+    const directoryRoleId = String(
+      matchedWorkspaceUser.roleId
+      || matchedWorkspaceUser.permissionRoleId
+      || matchedWorkspaceUser.role_id
+      || matchedWorkspaceUser.permission_role_id
+      || '',
+    ).trim()
+    if (directoryRoleId) return directoryRoleId
+  }
+
   const explicitRoleId = String(authUser.value?.roleId || authUser.value?.permissionRoleId || '').trim()
   if (explicitRoleId) return explicitRoleId
 
@@ -2465,19 +2645,27 @@ const currentWorkspacePermissionRoleId = computed(() => {
   ).trim()
   if (snapshotRoleId) return snapshotRoleId
 
-  const matchedWorkspaceUser = currentWorkspacePermissionUser.value
   if (!matchedWorkspaceUser) return ''
-  if (String(matchedWorkspaceUser.status || '').trim().toLowerCase() === 'disabled') return '__disabled__'
 
   return String(matchedWorkspaceUser.roleId || '').trim()
 })
 const currentWorkspacePermissionRoleSnapshot = computed(() =>
   buildPermissionRoleFromSnapshot(
-    authUser.value?.permissionRoleSnapshot
+    (isCurrentWorkspaceMember.value
+      ? currentWorkspacePermissionUser.value?.roleSnapshot
+        || currentWorkspacePermissionUser.value?.permissionRoleSnapshot
+        || currentWorkspacePermissionUser.value?.workspace_permission_role
+      : null)
+      || authUser.value?.permissionRoleSnapshot
       || authUser.value?.workspace_permission_role
       || currentWorkspacePermissionUser.value?.roleSnapshot,
     currentWorkspacePermissionRoleId.value,
-    authUser.value?.permissionRoleName
+    (isCurrentWorkspaceMember.value
+      ? currentWorkspacePermissionUser.value?.roleName
+        || currentWorkspacePermissionUser.value?.permissionRoleName
+        || currentWorkspacePermissionUser.value?.roleSnapshot?.name
+      : '')
+      || authUser.value?.permissionRoleName
       || currentWorkspacePermissionUser.value?.roleSnapshot?.name
       || 'Assigned Role',
   ),
@@ -2491,6 +2679,9 @@ const currentWorkspacePermissionRole = computed(() => {
     }
   }
 
+  const matchedRole = getPermissionRoleById(currentWorkspacePermissionRoleId.value)
+  if (matchedRole) return matchedRole
+
   const snapshotRole = currentWorkspacePermissionRoleSnapshot.value
   const persistedRolesAvailable = hasPersistedBusinessPermissionRoles()
   if (snapshotRole && isCurrentWorkspaceMember.value) {
@@ -2501,9 +2692,6 @@ const currentWorkspacePermissionRole = computed(() => {
     return snapshotRole
   }
 
-  const matchedRole = getPermissionRoleById(currentWorkspacePermissionRoleId.value)
-  if (matchedRole) return matchedRole
-
   if (persistedRolesAvailable) {
     return null
   }
@@ -2512,7 +2700,7 @@ const currentWorkspacePermissionRole = computed(() => {
 })
 const hasOwnerWorkspaceAccess = computed(() => {
   const normalizedRole = String(authUser.value?.role || '').trim().toLowerCase()
-  return normalizedRole === 'employer' && !isCurrentWorkspaceMember.value && !currentWorkspacePermissionRoleId.value
+  return normalizedRole === 'employer' && !isCurrentWorkspaceMember.value
 })
 const isPermissionModuleFullAccess = (module) =>
   Boolean(module?.permissions?.full)
@@ -2527,6 +2715,10 @@ const getBusinessModuleAccess = (moduleId, role = currentWorkspacePermissionRole
   const normalizedModuleId = String(moduleId || '').trim()
   if (!normalizedModuleId || !isPermissionManagedSection(normalizedModuleId)) {
     return { view: true, edit: true, full: true }
+  }
+
+  if (normalizedModuleId === JOB_POST_APPROVAL_MODULE_ID && hasOwnerWorkspaceAccess.value) {
+    return { view: false, edit: false, full: false }
   }
 
   if (hasOwnerWorkspaceAccess.value) {
@@ -3220,7 +3412,7 @@ const savePermissionRoles = async () => {
         || authUser.value?.id
         || '',
       ).trim(),
-      workspaceUsers: workspaceUserDirectory.value,
+      workspaceUserCount: workspaceUserDirectory.value.length,
     })
     const nextRoles = Array.isArray(result?.roles) && result.roles.length
       ? result.roles.map((role, index) => createPermissionRoleRecord(role, index))
@@ -3240,9 +3432,11 @@ const savePermissionRoles = async () => {
       workspace_permission_roles: clonePermissionRoles(nextRoles),
       workspacePermissionRoles: clonePermissionRoles(nextRoles),
     }
+    const currentUserId = String(authUser.value?.id || authUser.value?.uid || '').trim()
+    const workspaceOwnerId = String(authUser.value?.workspace_owner_id || authUser.value?.workspaceOwnerId || '').trim()
     const isWorkspaceMember =
       authUser.value?.workspace_member === true
-      || Boolean(String(authUser.value?.workspace_owner_id || authUser.value?.workspaceOwnerId || '').trim())
+      || Boolean(workspaceOwnerId && workspaceOwnerId !== currentUserId)
 
     if (isWorkspaceMember && currentRoleId) {
       if (matchedCurrentRole) {
@@ -3263,7 +3457,7 @@ const savePermissionRoles = async () => {
     const updatedUsersLabel = Number.isFinite(Number(result?.updatedWorkspaceUserCount))
       ? `${Number(result.updatedWorkspaceUserCount)} workspace user${Number(result.updatedWorkspaceUserCount) === 1 ? '' : 's'}`
       : 'workspace users'
-    showPaymentToast(`Permissions saved to Firebase. Updated ${updatedUsersLabel}.`, 'success')
+    showPaymentToast(`Permissions saved to Firebase. Applied to ${updatedUsersLabel}.`, 'success')
   } catch (error) {
     showPaymentToast(error instanceof Error ? error.message : 'Unable to save workspace permissions right now.', 'error')
   } finally {
@@ -3286,6 +3480,26 @@ const getPermissionModulesForSection = (sectionId) => {
     }
   })
 }
+const isPermissionModuleLockedByWorkflow = (moduleId, role = selectedPermissionRole.value) => {
+  if (!role || !Array.isArray(role.modules)) return false
+
+  const targetModule = role.modules.find((module) => module.id === moduleId)
+  const targetViewEnabled = Boolean(targetModule?.permissions?.view)
+  if (targetViewEnabled) return false
+
+  const jobPostingEnabled = Boolean(role.modules.find((module) => module.id === JOB_POSTING_MODULE_ID)?.permissions?.view)
+  const jobPostApprovalEnabled = Boolean(role.modules.find((module) => module.id === JOB_POST_APPROVAL_MODULE_ID)?.permissions?.view)
+
+  if (moduleId === JOB_POST_APPROVAL_MODULE_ID) return jobPostingEnabled
+  if (moduleId === JOB_POSTING_MODULE_ID) return jobPostApprovalEnabled
+  return false
+}
+const getPermissionModuleWorkflowRuleLabel = (moduleId, role = selectedPermissionRole.value) => {
+  if (!isPermissionModuleLockedByWorkflow(moduleId, role)) return ''
+  return moduleId === JOB_POST_APPROVAL_MODULE_ID
+    ? 'Assign this to a different role than Job Posting.'
+    : 'This role already has Job Post Approval, so Job Posting must stay separate.'
+}
 const updatePermissionModuleAction = (moduleId, actionKey, enabled) => {
   if (!canEditBusinessModule('permissions')) return
 
@@ -3294,6 +3508,11 @@ const updatePermissionModuleAction = (moduleId, actionKey, enabled) => {
 
   const module = role.modules.find((item) => item.id === moduleId)
   if (!module) return
+
+  if (enabled && isPermissionModuleLockedByWorkflow(moduleId, role)) {
+    showPaymentToast(getPermissionModuleWorkflowRuleLabel(moduleId, role), 'warning')
+    return
+  }
 
   if (actionKey === 'view') {
     module.permissions.view = Boolean(enabled)
@@ -3321,6 +3540,11 @@ const updatePermissionModuleFullAccess = (moduleId, enabled) => {
 
   const module = role.modules.find((item) => item.id === moduleId)
   if (!module) return
+
+  if (enabled && isPermissionModuleLockedByWorkflow(moduleId, role)) {
+    showPaymentToast(getPermissionModuleWorkflowRuleLabel(moduleId, role), 'warning')
+    return
+  }
 
   module.permissions.full = Boolean(enabled)
   if (enabled) {
@@ -3693,6 +3917,7 @@ const saveJobPost = async () => {
   try {
     isSavingJobPost.value = true
     const wasEditingJobPost = isEditingJobPost.value
+    let savedJob = null
 
     const payload = {
       title: jobPostingDraft.value.title,
@@ -3722,9 +3947,9 @@ const saveJobPost = async () => {
     }
 
     if (wasEditingJobPost) {
-      await updateBusinessJobPost(editingJobPostId.value, payload)
+      savedJob = await updateBusinessJobPost(editingJobPostId.value, payload)
     } else {
-      await createBusinessJobPost(payload)
+      savedJob = await createBusinessJobPost(payload)
     }
 
     resetJobPostingDraft()
@@ -3732,7 +3957,9 @@ const saveJobPost = async () => {
     showPaymentToast(
       wasEditingJobPost
         ? 'Job post updated successfully.'
-        : 'Job post published. It now appears in Posted Jobs and the public landing page.',
+        : String(savedJob?.status || '').trim().toLowerCase() === 'pending'
+          ? 'Job post submitted for approval. It will go live after an approver or the owner publishes it.'
+          : 'Job post published. It now appears in Posted Jobs and the public landing page.',
       'success',
     )
   } catch (error) {
@@ -9575,6 +9802,17 @@ const markPaymentConfirmed = async () => {
 }
 
 const ensureEmployerAccess = async () => {
+  const storedUser = authUser.value || getStoredAuthUser()
+  const storedUserRole = String(storedUser?.role || '').trim().toLowerCase()
+  const storedEmployerType = normalizeEmployerOrganizationType(
+    storedUser?.company_organization_type || storedUser?.companyOrganizationType,
+  )
+
+  if (storedUser && storedUserRole === 'employer' && storedEmployerType === 'business') {
+    authUser.value = storedUser
+    return
+  }
+
   const access = await resolveApprovedEmployerSession('business')
   if (!access.allowed || !access.user) {
     await router.replace(access.redirect || '/login')
@@ -10482,7 +10720,9 @@ onBeforeUnmount(() => {
                       jobPostingTab === 'create'
                         ? isEditingJobPost
                           ? 'Update the job details below, then save your changes to refresh the live posting.'
-                          : 'Fill in the job details below to prepare a complete posting draft for your recruitment team.'
+                          : hasOwnerWorkspaceAccess
+                            ? 'Fill in the job details below to prepare and publish a live posting immediately.'
+                            : 'Fill in the job details below to prepare a posting for review. Workspace-created posts stay pending until approved.'
                         : 'Review, edit, close, reopen, or permanently delete the job posts saved in Firebase for this business workspace.'
                     }}
                   </p>
@@ -10490,6 +10730,10 @@ onBeforeUnmount(() => {
                     <span class="business-job-post__lead-chip">
                       <i class="bi bi-briefcase" aria-hidden="true" />
                       {{ postedJobs.length }} saved posts
+                    </span>
+                    <span class="business-job-post__lead-chip">
+                      <i class="bi bi-hourglass-split" aria-hidden="true" />
+                      {{ postedJobsSummary.pendingCount }} pending approval
                     </span>
                     <span class="business-job-post__lead-chip">
                       <i class="bi bi-stars" aria-hidden="true" />
@@ -10786,10 +11030,14 @@ onBeforeUnmount(() => {
                             isSavingJobPost
                               ? isEditingJobPost
                                 ? 'Saving Changes...'
-                                : 'Publishing...'
+                                : hasOwnerWorkspaceAccess
+                                  ? 'Publishing...'
+                                  : 'Submitting...'
                               : isEditingJobPost
                                 ? 'Save Changes'
-                                : 'Post Job'
+                                : hasOwnerWorkspaceAccess
+                                  ? 'Post Job'
+                                  : 'Submit for Approval'
                           }}
                         </button>
                         <button
@@ -11012,6 +11260,7 @@ onBeforeUnmount(() => {
                                   Edit
                                 </button>
                                 <button
+                                  v-if="['open', 'closed'].includes(String(job.status || '').trim().toLowerCase())"
                                   type="button"
                                   class="business-job-post__menu-action"
                                   :disabled="Boolean(jobPostPendingAction.jobId)"
@@ -11028,6 +11277,9 @@ onBeforeUnmount(() => {
                                         : 'Close'
                                   }}
                                 </button>
+                                <div v-else class="business-job-post__menu-note">
+                                  Pending job posts can only be published from Job Post Approval.
+                                </div>
                                 <button
                                   type="button"
                                   class="business-job-post__menu-action is-danger"
@@ -11071,6 +11323,111 @@ onBeforeUnmount(() => {
                 </article>
 
               </div>
+            </section>
+
+            <section v-else-if="activeSection === 'job-post-approval'" class="business-job-post business-job-approval">
+              <div class="business-job-post__lead">
+                <div class="business-job-post__copy">
+                  <p class="business-job-post__eyebrow">Recruitment</p>
+                  <h2>Job Post Approval</h2>
+                  <p>Review pending job posts submitted by workspace users before they go live on the public job feed.</p>
+                  <div class="business-job-post__lead-meta">
+                    <span class="business-job-post__lead-chip">
+                      <i class="bi bi-hourglass-split" aria-hidden="true" />
+                      {{ pendingJobPostApprovals.length }} pending
+                    </span>
+                    <span class="business-job-post__lead-chip">
+                      <i class="bi bi-shield-check" aria-hidden="true" />
+                      {{ canEditBusinessModule('job-post-approval') ? 'Approval access' : 'View only' }}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <article class="business-job-post__panel">
+                <div class="business-job-post__panel-head">
+                  <div class="business-job-post__panel-title-wrap">
+                    <p class="business-job-post__tips-label">Pending Queue</p>
+                    <strong>Workspace-created job posts</strong>
+                  </div>
+                  <span class="business-job-post__panel-chip">{{ pendingJobPostApprovals.length }} waiting</span>
+                </div>
+
+                <div class="business-job-post__posted-list">
+                  <p v-if="isPostedJobsLoading" class="business-job-post__posted-empty">
+                    Loading pending job posts...
+                  </p>
+                  <p v-else-if="postedJobsSyncMessage" class="business-job-post__posted-empty">
+                    {{ postedJobsSyncMessage }}
+                  </p>
+                  <p v-else-if="!pendingJobPostApprovals.length" class="business-job-post__posted-empty">
+                    No pending job posts need approval right now.
+                  </p>
+                  <article v-for="job in pendingJobPostApprovals" v-else :key="`${job.id}-approval`" class="business-job-post__posted-row business-job-approval__row">
+                    <div class="business-job-post__posted-main">
+                      <div class="business-job-post__posted-top">
+                        <div class="business-job-post__posted-heading">
+                          <strong>{{ job.title }}</strong>
+                          <span class="business-job-post__status" :class="resolvePostedJobStatusClass(job.status)">{{ job.status }}</span>
+                        </div>
+                      </div>
+                      <p class="business-job-approval__creator">
+                        Submitted by <strong>{{ job.creatorName }}</strong>
+                        <span>{{ job.creatorRoleLabel }}</span>
+                      </p>
+                      <small>{{ job.submitted }}</small>
+                    </div>
+
+                    <div class="business-job-post__posted-details">
+                      <div class="business-job-post__posted-detail">
+                        <span>Category</span>
+                        <strong>{{ job.category }}</strong>
+                      </div>
+                      <div class="business-job-post__posted-detail">
+                        <span>Location</span>
+                        <strong>{{ job.location }}</strong>
+                      </div>
+                      <div class="business-job-post__posted-detail">
+                        <span>Type</span>
+                        <strong>{{ job.workType }}</strong>
+                      </div>
+                      <div class="business-job-post__posted-detail">
+                        <span>Vacancies</span>
+                        <strong>{{ job.vacancies }}</strong>
+                      </div>
+                      <div class="business-job-post__posted-detail">
+                        <span>Salary</span>
+                        <strong>{{ job.salary }}</strong>
+                      </div>
+                    </div>
+
+                    <div class="business-job-approval__actions">
+                      <button
+                        v-if="canViewBusinessModule('job-posting')"
+                        type="button"
+                        class="business-job-post__button business-job-post__button--ghost"
+                        @click="openPendingJobPostReview(job.id)"
+                      >
+                        <i class="bi bi-eye" aria-hidden="true" />
+                        Review Details
+                      </button>
+                      <button
+                        type="button"
+                        class="business-job-post__button"
+                        :disabled="isJobPostApprovalPending(job.id) || !job.canApprove"
+                        @click="approvePendingJobPost(job.id)"
+                      >
+                        <i class="bi bi-check2-circle" aria-hidden="true" />
+                        {{ isJobPostApprovalPending(job.id) ? 'Publishing...' : 'Approve & Publish' }}
+                      </button>
+                    </div>
+
+                    <p v-if="job.isSelfSubmitted && !hasOwnerWorkspaceAccess" class="business-job-approval__note">
+                      Another approver or the business owner needs to publish job posts you submitted.
+                    </p>
+                  </article>
+                </div>
+              </article>
             </section>
 
             <section v-else-if="activeSection === 'applicant-management'" class="business-applicants">
@@ -11641,6 +11998,7 @@ onBeforeUnmount(() => {
                           type="button"
                           class="business-permissions__secondary business-permissions__mode-button"
                           :class="{ 'is-active': isPermissionRoleEditMode }"
+                          :disabled="isSavingPermissionRoles"
                           @click="togglePermissionRoleEditMode"
                         >
                           Edit
@@ -11649,6 +12007,11 @@ onBeforeUnmount(() => {
                     </div>
                   </div>
 
+                  <fieldset
+                    class="business-permissions__workspace"
+                    :aria-busy="isSavingPermissionRoles ? 'true' : 'false'"
+                    :disabled="!canEditBusinessModule('permissions') || isSavingPermissionRoles"
+                  >
                   <div class="business-permissions__controls">
                     <div class="business-permissions__control-grid">
                       <label class="business-permissions__field business-permissions__field--stacked">
@@ -11660,6 +12023,7 @@ onBeforeUnmount(() => {
                               list="business-permissions-role-options"
                               type="text"
                               placeholder="Search or select an existing role"
+                              :disabled="isSavingPermissionRoles"
                               @input="handlePermissionRoleLookupInput"
                               @change="applyPermissionRoleLookupSelection"
                               @keydown.enter.prevent="applyPermissionRoleLookupSelection"
@@ -11674,7 +12038,7 @@ onBeforeUnmount(() => {
                             <button
                               type="button"
                               class="business-permissions__danger business-permissions__action-delete"
-                              :disabled="!canEditBusinessModule('permissions') || !selectedPermissionRole"
+                              :disabled="!canEditBusinessModule('permissions') || !selectedPermissionRole || isSavingPermissionRoles"
                               @click="removeSelectedPermissionRole"
                             >
                               Delete Role
@@ -11685,13 +12049,13 @@ onBeforeUnmount(() => {
                               v-model="permissionRoleDraftName"
                               type="text"
                               placeholder="e.g. Recruitment Lead"
-                              :disabled="!canEditBusinessModule('permissions')"
+                              :disabled="!canEditBusinessModule('permissions') || isSavingPermissionRoles"
                               @keydown.enter.prevent="createPermissionRole"
                             />
                             <button
                               type="button"
                               class="business-permissions__inline-button"
-                              :disabled="!canEditBusinessModule('permissions') || !String(permissionRoleDraftName || '').trim()"
+                              :disabled="!canEditBusinessModule('permissions') || !String(permissionRoleDraftName || '').trim() || isSavingPermissionRoles"
                               @click="createPermissionRole"
                             >
                               Create Role
@@ -11747,6 +12111,9 @@ onBeforeUnmount(() => {
                               <div class="business-permissions__module-copy">
                                 <strong>{{ module.label }}</strong>
                                 <p>{{ module.description }}</p>
+                                <p v-if="getPermissionModuleWorkflowRuleLabel(module.id)" class="business-permissions__module-note">
+                                  {{ getPermissionModuleWorkflowRuleLabel(module.id) }}
+                                </p>
                               </div>
                             </td>
                             <td>
@@ -11755,7 +12122,7 @@ onBeforeUnmount(() => {
                                   type="checkbox"
                                   class="business-permissions__switch-input"
                                   :checked="module.permissions.view"
-                                  :disabled="!canEditBusinessModule('permissions')"
+                                  :disabled="!canEditBusinessModule('permissions') || isSavingPermissionRoles || isPermissionModuleLockedByWorkflow(module.id)"
                                   @change="updatePermissionModuleAction(module.id, 'view', $event.target.checked)"
                                 />
                                 <span class="business-permissions__switch-track" aria-hidden="true">
@@ -11769,7 +12136,7 @@ onBeforeUnmount(() => {
                                   type="checkbox"
                                   class="business-permissions__switch-input"
                                   :checked="module.permissions.edit"
-                                  :disabled="!canEditBusinessModule('permissions')"
+                                  :disabled="!canEditBusinessModule('permissions') || isSavingPermissionRoles || !module.permissions.view || isPermissionModuleLockedByWorkflow(module.id)"
                                   @change="updatePermissionModuleAction(module.id, 'edit', $event.target.checked)"
                                 />
                                 <span class="business-permissions__switch-track" aria-hidden="true">
@@ -11783,7 +12150,7 @@ onBeforeUnmount(() => {
                                   type="checkbox"
                                   class="business-permissions__switch-input"
                                   :checked="isPermissionModuleFullAccess(module)"
-                                  :disabled="!canEditBusinessModule('permissions')"
+                                  :disabled="!canEditBusinessModule('permissions') || isSavingPermissionRoles || !module.permissions.view || isPermissionModuleLockedByWorkflow(module.id)"
                                   @change="updatePermissionModuleFullAccess(module.id, $event.target.checked)"
                                 />
                                 <span class="business-permissions__switch-track" aria-hidden="true">
@@ -11807,6 +12174,7 @@ onBeforeUnmount(() => {
                       </tbody>
                     </table>
                   </div>
+                  </fieldset>
                 </div>
               </div>
             </section>

@@ -65,9 +65,14 @@ const normalizeTextList = (value, delimiter = /\r?\n/) => {
 
 const normalizeJobStatus = (value) => {
   const normalized = text(value).toLowerCase()
+  if (normalized === 'pending') return 'pending'
   if (normalized === 'closed') return 'closed'
   if (normalized === 'draft') return 'draft'
   return 'open'
+}
+const normalizeJobApprovalAction = (value) => {
+  const normalized = text(value).toLowerCase()
+  return normalized === 'approve' ? 'approve' : ''
 }
 const isPublicJobStatus = (value) => text(value).toLowerCase() === PUBLIC_JOB_STATUS
 
@@ -121,6 +126,8 @@ const normalizeJobRecord = (raw) => {
     workspaceOwnerEmail: normalizeEmail(raw?.workspace_owner_email || raw?.workspaceOwnerEmail),
     employerId: text(raw?.employer_id || raw?.employerId),
     createdBy: text(raw?.created_by || raw?.createdBy),
+    approvedAt: timestampText(raw?.approved_at || raw?.approvedAt),
+    approvedBy: text(raw?.approved_by || raw?.approvedBy),
   }
 }
 
@@ -244,6 +251,19 @@ const toJobDocument = (payload = {}, options = {}) => {
     employer_id: text(existingJob?.employerId || existingJob?.employer_id || source?.employerId || source?.employer_id || createdBy),
     created_by: createdBy,
   }
+}
+
+const isOwnerCreatedJob = (payload = {}, fallbackCreatedBy = '') => {
+  const workspaceOwnerId = text(payload?.workspaceOwnerId || payload?.workspace_owner_id)
+  const createdBy = text(
+    payload?.createdBy
+    || payload?.created_by
+    || payload?.employerId
+    || payload?.employer_id
+    || fallbackCreatedBy,
+  )
+
+  return Boolean(workspaceOwnerId) && workspaceOwnerId === createdBy
 }
 
 const toJobsErrorMessage = (error, fallback) => {
@@ -447,7 +467,10 @@ export const subscribeToWorkspaceJobs = (workspaceOwnerId, handleNext, handleErr
 }
 
 export const createBusinessJobPost = async (payload = {}) => {
-  const jobDocument = toJobDocument(payload)
+  const jobDocument = toJobDocument({
+    ...payload,
+    status: isOwnerCreatedJob(payload) ? normalizeJobStatus(payload?.status || 'open') : 'pending',
+  })
 
   try {
     const createdJob = await createBusinessJobPostViaFunction(jobDocument)
@@ -536,7 +559,25 @@ export const updateBusinessJobPost = async (jobId, payload = {}, options = {}) =
         throw new Error('That job post could not be loaded right now.')
       }
 
-      const nextJobDocument = toJobDocument(payload, { existingJob })
+      const approvalAction = normalizeJobApprovalAction(payload?.approvalAction || payload?.approval_action)
+      const nextRequestedStatus = normalizeJobStatus(payload?.status || existingJob.status)
+      const nextJobDocument = toJobDocument({
+        ...payload,
+        status:
+          approvalAction === 'approve'
+            ? 'open'
+            : !isOwnerCreatedJob(existingJob, existingJob.createdBy)
+              && normalizeJobStatus(existingJob.status) === 'pending'
+              && nextRequestedStatus !== 'pending'
+              ? 'pending'
+              : nextRequestedStatus,
+      }, { existingJob })
+
+      if (approvalAction === 'approve') {
+        await waitForAuthReady()
+        nextJobDocument.approved_at = new Date().toISOString()
+        nextJobDocument.approved_by = text(auth.currentUser?.uid)
+      }
 
       try {
         await updateDoc(getJobDocRef(normalizedJobId), nextJobDocument)

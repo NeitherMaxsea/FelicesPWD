@@ -71,6 +71,7 @@ const businessSectionCatalog = [
     label: 'RECRUITMENT',
     modules: [
       { id: 'job-posting', label: 'Job Posting' },
+      { id: 'job-post-approval', label: 'Job Post Approval' },
       { id: 'applicant-management', label: 'Applicant Management' },
     ],
   },
@@ -186,6 +187,7 @@ const businessRoleRecords = computed(() => {
           { id: 'dashboard', permissions: { view: true } },
 
           { id: 'job-posting', permissions: { view: true, edit: true } },
+          { id: 'job-post-approval', permissions: { view: true, edit: true } },
           { id: 'applicant-management', permissions: { view: true, edit: true } },
 
           { id: 'assessment-management', permissions: { view: true, edit: true } },
