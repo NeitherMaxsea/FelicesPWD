@@ -52,6 +52,7 @@ const applicantSectionCatalog = [
     modules: [
       { id: 'find-jobs', label: 'Find Jobs' },
       { id: 'applications', label: 'My Applications' },
+      { id: 'contracts', label: 'Contracts' },
       { id: 'interviews', label: 'Interviews' },
       { id: 'technical-assessment', label: 'Technical Assessment' },
     ],
@@ -73,6 +74,7 @@ const businessSectionCatalog = [
       { id: 'job-posting', label: 'Job Posting' },
       { id: 'job-post-approval', label: 'Job Post Approval' },
       { id: 'applicant-management', label: 'Applicant Management' },
+      { id: 'contract-signing', label: 'Contract Signing' },
     ],
   },
   {
@@ -148,6 +150,7 @@ const applicantRoleRecord = computed(() => {
 
         { id: 'find-jobs', permissions: { view: true } },
         { id: 'applications', permissions: { view: true } },
+        { id: 'contracts', permissions: { view: true } },
         { id: 'interviews', permissions: { view: true } },
         { id: 'technical-assessment', permissions: { view: true } },
       ],
@@ -189,6 +192,7 @@ const businessRoleRecords = computed(() => {
           { id: 'job-posting', permissions: { view: true, edit: true } },
           { id: 'job-post-approval', permissions: { view: true, edit: true } },
           { id: 'applicant-management', permissions: { view: true, edit: true } },
+          { id: 'contract-signing', permissions: { view: true, edit: true } },
 
           { id: 'assessment-management', permissions: { view: true, edit: true } },
           { id: 'applicant-score', permissions: { view: true } },

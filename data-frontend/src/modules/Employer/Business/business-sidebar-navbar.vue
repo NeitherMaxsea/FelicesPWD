@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { httpsCallable } from 'firebase/functions'
 import { useRoute, useRouter } from 'vue-router'
 import AdminNavbar from '@/modules/Admin/adminnavbar.vue'
+import DigitalSignaturePad from '@/components/DigitalSignaturePad.vue'
 import BusinessUserOverview from '@/modules/Employer/Business/business_user-overview.vue'
 import BusinessSubscirptionPayment from '@/modules/Employer/Business/business-subscirption-payment.vue'
 import pwdLogo from '@/assets/logo-pwd.png'
@@ -39,6 +40,13 @@ import {
   saveBusinessPaymentHistoryEntry,
   subscribeToBusinessPaymentHistory,
 } from '@/lib/business_payment_history'
+import {
+  createContractSigningProviderSession,
+  saveBusinessContractRecord,
+  signBusinessContractRecord,
+  subscribeToBusinessContracts,
+  syncContractSigningProviderStatus,
+} from '@/lib/contract_signing'
 import {
   createBusinessJobPost,
   deleteBusinessJobPost,
@@ -211,6 +219,7 @@ let stopAuthUserProfileSync = () => {}
 let stopWorkspaceUserDirectorySync = () => {}
 let stopBusinessMemberEmployerSync = () => {}
 let stopBusinessJobApplicationsSync = () => {}
+let stopBusinessContractSync = () => {}
 let stopBusinessPaymentHistorySync = () => {}
 let stopApplicantAssessmentScoreSync = () => {}
 let stopBusinessInterviewSchedulesSync = () => {}
@@ -226,6 +235,7 @@ const premiumNavigationItems = [
   { id: 'job-posting', label: 'Job Posting', icon: 'bi bi-megaphone-fill' },
   { id: 'job-post-approval', label: 'Job Post Approval', icon: 'bi bi-patch-check-fill' },
   { id: 'applicant-management', label: 'Applicant Management', icon: 'bi bi-people-fill' },
+  { id: 'contract-signing', label: 'Contract Signing', icon: 'bi bi-pen-fill' },
   { id: 'assessment-management', label: 'Assessment Management', icon: 'bi bi-ui-checks-grid' },
   { id: 'applicant-score', label: 'Applicant Score', icon: 'bi bi-bar-chart-fill' },
   { id: 'interview-scheduling', label: 'Interview Scheduling', icon: 'bi bi-calendar-event-fill' },
@@ -470,6 +480,10 @@ const sidebarGroups = computed(() => {
           id: 'applicant-management',
           label: 'Applicant Management',
         },
+        {
+          id: 'contract-signing',
+          label: 'Contract Signing',
+        },
       ],
     },
     {
@@ -534,15 +548,6 @@ const sidebarGroups = computed(() => {
     },
    
   ]
-    .map((group) => ({
-      ...group,
-      items: group.items.filter((item) =>
-        item.id === 'training-templates'
-          ? canViewTrainingWorkspace.value
-          : canViewBusinessModule(item.id),
-      ),
-    }))
-    .filter((group) => group.items.length)
 })
 
 const currentSidebarGroup = computed(() => {
@@ -701,6 +706,7 @@ const getSidebarItemIcon = (itemId = '') =>
     'job-posting': 'bi bi-megaphone-fill',
     'job-post-approval': 'bi bi-patch-check-fill',
     'applicant-management': 'bi bi-people-fill',
+    'contract-signing': 'bi bi-pen-fill',
     'user-overview': 'bi bi-people',
     'create-user': 'bi bi-person-plus-fill',
     'add-employee': 'bi bi-person-vcard-fill',
@@ -769,6 +775,15 @@ const staticBusinessSectionContent = {
       { title: 'New Applicants', copy: 'Open the newest candidate submissions and review their fit for your roles.' },
       { title: 'Shortlist Queue', copy: 'Keep promising applicants organized so the next steps are easier to manage.' },
       { title: 'Interview Tracking', copy: 'Monitor who is ready for interview and what follow-up is still pending.' },
+    ],
+  },
+  'contract-signing': {
+    title: 'Contract Signing',
+    description: 'Prepare offers, send digital signing links, and keep contract status visible from approval to countersign.',
+    cards: [
+      { title: 'Prepare Contract', copy: 'Start from an approved applicant, choose the contract template, and review salary, dates, and clauses.' },
+      { title: 'Collect Signatures', copy: 'Send a secure signing link so the applicant can review the file and sign electronically.' },
+      { title: 'Finalize & Archive', copy: 'Countersign on the business side, store the signed PDF, and keep the audit trail attached to the hire.' },
     ],
   },
   'assessment-management': {
@@ -1952,6 +1967,7 @@ const applicantManagementSearch = ref('')
 const applicantManagementRoleFilter = ref('all')
 const applicantManagementStatusFilter = ref('all')
 const businessJobApplications = ref([])
+const businessJobApplicationsLastSyncedAt = ref('')
 const isApplicantManagementModalOpen = ref(false)
 const applicantManagementSelectedApplicationId = ref('')
 const applicantManagementDecisionMode = ref('view')
@@ -2308,6 +2324,7 @@ const permissionModuleSections = [
       { id: 'job-posting', label: 'Job Posting', description: 'Create and manage job opportunities.' },
       { id: 'job-post-approval', label: 'Job Post Approval', description: 'Approve pending job posts submitted by workspace users.' },
       { id: 'applicant-management', label: 'Applicant Management', description: 'Review applicants and move them through recruitment.' },
+      { id: 'contract-signing', label: 'Contract Signing', description: 'Prepare contracts, send signing links, and track completion.' },
     ],
   },
   {
@@ -2459,6 +2476,7 @@ const createDefaultPermissionRoles = () => [
       'job-posting',
       'job-post-approval',
       'applicant-management',
+      'contract-signing',
       'assessment-management',
       'applicant-score',
       'interview-scheduling',
@@ -2895,8 +2913,19 @@ const formatApplicantManagementStatusLabel = (value) => {
   if (!normalizedStatus) return 'Pending'
   if (['pending', 'applied', 'submitted'].includes(normalizedStatus)) return 'Pending'
   if (normalizedStatus.includes('interview')) return 'Interview'
-  if (['accepted', 'approved', 'hired'].includes(normalizedStatus)) return 'Approved'
-  if (['rejected', 'declined', 'denied'].includes(normalizedStatus)) return 'Rejected'
+  if (
+    ['accepted', 'approved', 'hired'].includes(normalizedStatus)
+    || normalizedStatus.includes('accept')
+    || normalizedStatus.includes('approv')
+    || normalizedStatus.includes('hire')
+    || normalizedStatus.includes('onboard')
+  ) return 'Approved'
+  if (
+    ['rejected', 'declined', 'denied'].includes(normalizedStatus)
+    || normalizedStatus.includes('reject')
+    || normalizedStatus.includes('declin')
+    || normalizedStatus.includes('deny')
+  ) return 'Rejected'
   if (['discontinued', 'cancelled', 'canceled'].includes(normalizedStatus)) return 'Discontinued'
   if (['reviewing', 'under review', 'in_review'].includes(normalizedStatus)) return 'Under Review'
   return normalizedStatus
@@ -3679,6 +3708,39 @@ const restoreEmployeeDirectoryState = () => {
 }
 const getWorkspaceOwnerDirectoryId = (user = authUser.value) =>
   String(user?.workspace_owner_id || user?.workspaceOwnerId || user?.id || '').trim()
+const collectBusinessOwnerQueryCandidates = (user = authUser.value) => {
+  const ids = [
+    user?.workspace_owner_id,
+    user?.workspaceOwnerId,
+    user?.owner_id,
+    user?.ownerId,
+    user?.employer_id,
+    user?.employerId,
+    user?.uid,
+    user?.user_id,
+    user?.id,
+  ]
+    .map((value) => String(value || '').trim())
+    .filter(Boolean)
+
+  const emails = [
+    user?.workspace_owner_email,
+    user?.workspaceOwnerEmail,
+    user?.owner_email,
+    user?.ownerEmail,
+    user?.business_contact_email,
+    user?.company_email,
+    user?.email,
+    user?.gmail,
+  ]
+    .map((value) => String(value || '').trim().toLowerCase())
+    .filter(Boolean)
+
+  return {
+    ids: [...new Set(ids)],
+    emails: [...new Set(emails)],
+  }
+}
 const startBusinessMemberEmployerSync = () => {
   stopBusinessMemberEmployerSync()
 
@@ -3772,19 +3834,52 @@ const startWorkspaceJobPostsSync = () => {
 const startBusinessJobApplicationsFirestoreSync = () => {
   stopBusinessJobApplicationsSync()
 
-  const workspaceOwnerId = getWorkspaceOwnerDirectoryId()
-  if (!workspaceOwnerId) {
+  const ownerQueryCandidates = collectBusinessOwnerQueryCandidates()
+  const workspaceOwnerId = ownerQueryCandidates.ids[0] || ''
+  const workspaceOwnerEmail = ownerQueryCandidates.emails[0] || ''
+  const postedJobIdsForQuery = postedJobs.value
+    .map((job) => String(job?.id || '').trim())
+    .filter(Boolean)
+  if (!ownerQueryCandidates.ids.length && !ownerQueryCandidates.emails.length && !postedJobIdsForQuery.length) {
     businessJobApplications.value = []
+    businessJobApplicationsLastSyncedAt.value = ''
     return
   }
 
   stopBusinessJobApplicationsSync = subscribeToBusinessJobApplications(
-    workspaceOwnerId,
+    {
+      workspaceOwnerId,
+      workspaceOwnerEmail,
+      workspaceOwnerIds: ownerQueryCandidates.ids,
+      workspaceOwnerEmails: ownerQueryCandidates.emails,
+      jobIds: postedJobIdsForQuery,
+    },
     (applications) => {
       businessJobApplications.value = Array.isArray(applications) ? applications : []
+      businessJobApplicationsLastSyncedAt.value = new Date().toISOString()
     },
     (error) => {
       console.warn('[business-workspace] Applicant applications subscription failed.', error)
+    },
+  )
+}
+
+const startBusinessContractFirestoreSync = () => {
+  stopBusinessContractSync()
+
+  const workspaceOwnerId = getWorkspaceOwnerDirectoryId()
+  if (!workspaceOwnerId) {
+    businessContractRecords.value = []
+    return
+  }
+
+  stopBusinessContractSync = subscribeToBusinessContracts(
+    workspaceOwnerId,
+    (records) => {
+      businessContractRecords.value = Array.isArray(records) ? records : []
+    },
+    (error) => {
+      console.warn('[business-workspace] Contract signing subscription failed.', error)
     },
   )
 }
@@ -4116,6 +4211,218 @@ const fallbackAssignableAssessmentTemplates = [
   { id: 'sample-operations-check', title: 'Operations Readiness Check' },
 ]
 const approvedApplicantProfiles = ref([])
+const businessContractRecords = ref([])
+const contractSigningSelectedRowId = ref('')
+const contractSigningFilter = ref('all')
+const isBusinessContractSaving = ref(false)
+const activeBusinessContractSigningId = ref('')
+const activeBusinessProviderContractId = ref('')
+const businessContractSignatureName = ref('')
+const createDefaultBusinessContractDraft = () => ({
+  id: '',
+  applicationId: '',
+  applicantId: '',
+  applicantName: '',
+  applicantEmail: '',
+  jobId: '',
+  jobTitle: '',
+  companyName: '',
+  businessName: '',
+  workspaceOwnerId: '',
+  workspaceOwnerEmail: '',
+  contractTitle: 'Employment Contract',
+  employmentType: 'Full-time',
+  salaryOffer: '',
+  startDate: '',
+  notes: '',
+  contractBody: '',
+})
+const businessContractDraft = ref(createDefaultBusinessContractDraft())
+const getBusinessContractStatusLabel = (value = '') => {
+  const normalizedStatus = String(value || '').trim().toLowerCase()
+  if (normalizedStatus === 'not_ready') return 'Awaiting Approval'
+  if (normalizedStatus === 'completed') return 'Completed'
+  if (normalizedStatus === 'applicant_signed') return 'Applicant Signed'
+  if (normalizedStatus === 'sent') return 'Sent to Applicant'
+  return 'Ready to Send'
+}
+const getBusinessContractBadgeClass = (value = '') => {
+  const normalizedStatus = String(value || '').trim().toLowerCase()
+  if (normalizedStatus === 'not_ready') return 'is-hidden'
+  if (normalizedStatus === 'completed') return 'is-full'
+  if (normalizedStatus === 'applicant_signed') return 'is-edit'
+  if (normalizedStatus === 'sent') return 'is-view'
+  return 'is-edit'
+}
+const buildBusinessContractBody = (profile = {}) => {
+  const applicantName = String(profile?.name || profile?.applicantName || 'Applicant').trim() || 'Applicant'
+  const businessLabel = String(profile?.businessName || profile?.companyName || businessName.value || 'Business').trim()
+  const jobTitle = String(profile?.jobTitle || profile?.role || 'Applied Job').trim() || 'Applied Job'
+
+  return [
+    `This Employment Contract is entered into by and between ${businessLabel} and ${applicantName}.`,
+    '',
+    `${applicantName} is being offered the position of ${jobTitle}.`,
+    '',
+    'The applicant agrees to perform the duties of the role, follow company policies, and complete the required onboarding steps once the contract is fully signed.',
+    '',
+    'Compensation, employment type, start date, and any additional hiring notes are listed above and form part of this agreement.',
+    '',
+    'Both parties confirm that an electronic signature captured in this platform serves as acceptance of this contract version.',
+  ].join('\n')
+}
+const buildBusinessContractDraftFromRow = (row = {}) => {
+  const workspaceOwnerId = String(authUser.value?.workspace_owner_id || authUser.value?.workspaceOwnerId || authUser.value?.id || '').trim()
+  const workspaceOwnerEmail = String(
+    authUser.value?.workspace_owner_email
+    || authUser.value?.workspaceOwnerEmail
+    || authUser.value?.business_contact_email
+    || authUser.value?.email
+    || '',
+  ).trim().toLowerCase()
+
+  return {
+    id: String(row?.contractId || '').trim(),
+    applicationId: String(row?.applicationId || row?.id || '').trim(),
+    applicantId: String(row?.applicantId || '').trim(),
+    applicantName: String(row?.name || 'Applicant').trim() || 'Applicant',
+    applicantEmail: String(row?.email || '').trim().toLowerCase(),
+    jobId: String(row?.jobId || '').trim(),
+    jobTitle: String(row?.jobTitle || row?.role || 'Applied Job').trim() || 'Applied Job',
+    companyName: String(row?.companyName || row?.businessName || businessName.value || '').trim(),
+    businessName: String(row?.businessName || row?.companyName || businessName.value || '').trim(),
+    workspaceOwnerId,
+    workspaceOwnerEmail,
+    contractTitle: String(row?.contractTitle || 'Employment Contract').trim() || 'Employment Contract',
+    employmentType: String(row?.employmentType || 'Full-time').trim() || 'Full-time',
+    salaryOffer: String(row?.salaryOffer || '').trim(),
+    startDate: String(row?.startDate || '').trim(),
+    notes: String(row?.notes || '').trim(),
+    contractBody: String(row?.contractBody || buildBusinessContractBody(row)).trim(),
+  }
+}
+const contractSigningQueueRows = computed(() => {
+  const contractByApplicationId = new Map(
+    businessContractRecords.value.map((record) => [String(record?.applicationId || '').trim(), record]),
+  )
+
+  return businessJobApplications.value
+    .filter((application) => isApprovedBusinessApplication(application))
+    .map((application) => {
+      const applicationId = String(application?.id || '').trim()
+      const isApproved = true
+      const recruitmentStatusLabel = formatApplicantManagementStatusLabel(application?.status)
+      const contractRecord = contractByApplicationId.get(applicationId) || null
+      const contractStatus = String(contractRecord?.status || '').trim().toLowerCase()
+      const contractStage = contractStatus || (isApproved ? 'draft' : 'not_ready')
+
+      return {
+        id: applicationId,
+        applicationId,
+        contractId: String(contractRecord?.id || '').trim(),
+        applicantId: String(application?.applicantId || '').trim(),
+        name: String(application?.applicantName || 'Applicant').trim() || 'Applicant',
+        email: String(application?.applicantEmail || 'No email').trim() || 'No email',
+        role: String(application?.jobTitle || 'Applied Job').trim() || 'Applied Job',
+        jobId: String(application?.jobId || '').trim(),
+        jobTitle: String(application?.jobTitle || 'Applied Job').trim() || 'Applied Job',
+        companyName: String(application?.companyName || application?.businessName || businessName.value || '').trim(),
+        businessName: String(application?.businessName || application?.companyName || businessName.value || '').trim(),
+        recruitmentStatusLabel,
+        recruitmentDate: formatBusinessWorkspaceDate(application?.reviewedAt || application?.approvedAt || application?.appliedAt || application?.createdAt) || 'Recently updated',
+        approvalDate: formatBusinessWorkspaceDate(application?.approvedAt || application?.reviewedAt || application?.updatedAt || application?.appliedAt || application?.createdAt) || 'Recently updated',
+        status: contractStage,
+        statusLabel: getBusinessContractStatusLabel(contractStage),
+        statusBadgeClass: getBusinessContractBadgeClass(contractStage),
+        nextStep: contractStage === 'completed'
+          ? 'Contract fully signed by both parties'
+          : contractStage === 'applicant_signed'
+            ? 'Business should countersign the returned contract'
+            : contractStage === 'sent'
+              ? 'Waiting for applicant digital signature'
+              : 'Ready to send a contract to the applicant',
+        contractTitle: String(contractRecord?.contractTitle || 'Employment Contract').trim() || 'Employment Contract',
+        employmentType: String(contractRecord?.employmentType || 'Full-time').trim() || 'Full-time',
+        salaryOffer: String(contractRecord?.salaryOffer || '').trim(),
+        startDate: String(contractRecord?.startDate || '').trim(),
+        notes: String(contractRecord?.notes || '').trim(),
+        contractBody: String(contractRecord?.contractBody || buildBusinessContractBody({
+          ...application,
+          name: application?.applicantName,
+          role: application?.jobTitle,
+        })).trim(),
+        sentAt: String(contractRecord?.sentAt || '').trim(),
+        applicantSignedAt: String(contractRecord?.applicantSignedAt || '').trim(),
+        businessSignedAt: String(contractRecord?.businessSignedAt || '').trim(),
+        providerEnvelopeId: String(contractRecord?.providerEnvelopeId || '').trim(),
+        signatureProvider: String(contractRecord?.signatureProvider || '').trim(),
+        canSend: isApproved && (!contractStatus || contractStatus === 'sent'),
+        canBusinessSign: contractStatus === 'applicant_signed',
+        isApprovedApplication: isApproved,
+      }
+    })
+    .filter((row) => row.applicationId && row.applicantId)
+})
+const contractSigningOverviewCards = computed(() => {
+  const readyCount = contractSigningQueueRows.value.filter((row) => row.status === 'draft' || row.status === 'sent').length
+  const applicantSignedCount = contractSigningQueueRows.value.filter((row) => row.status === 'applicant_signed').length
+  const completedCount = contractSigningQueueRows.value.filter((row) => row.status === 'completed').length
+
+  return [
+    {
+      label: 'Ready for contract',
+      value: String(readyCount),
+      copy: 'Approved applicants who can move into offer or contract preparation.',
+    },
+    {
+      label: 'Applicant signature',
+      value: String(applicantSignedCount),
+      copy: 'Contracts that were already signed by the applicant and are waiting for the business countersign.',
+    },
+    {
+      label: 'Business countersign',
+      value: String(applicantSignedCount),
+      copy: 'Use this stage to complete contracts that were already returned by the applicant.',
+    },
+    {
+      label: 'Archived copies',
+      value: String(completedCount),
+      copy: 'Fully signed contracts that are ready to archive and hand off into onboarding.',
+    },
+  ]
+})
+const contractSigningFilterChips = computed(() => {
+  const rows = contractSigningQueueRows.value
+  return [
+    { id: 'all', label: 'All', count: rows.length },
+    { id: 'approved', label: 'Approved', count: rows.filter((row) => row.isApprovedApplication).length },
+    { id: 'sent', label: 'Sent', count: rows.filter((row) => row.status === 'sent').length },
+    { id: 'completed', label: 'Completed', count: rows.filter((row) => row.status === 'completed').length },
+  ]
+})
+const filteredContractSigningQueueRows = computed(() => {
+  const activeFilter = String(contractSigningFilter.value || 'all').trim()
+  if (activeFilter === 'approved') {
+    return contractSigningQueueRows.value.filter((row) => row.isApprovedApplication)
+  }
+  if (activeFilter === 'sent') {
+    return contractSigningQueueRows.value.filter((row) => row.status === 'sent')
+  }
+  if (activeFilter === 'completed') {
+    return contractSigningQueueRows.value.filter((row) => row.status === 'completed')
+  }
+  return contractSigningQueueRows.value
+})
+const selectedContractSigningRow = computed(() =>
+  filteredContractSigningQueueRows.value.find((row) => row.id === contractSigningSelectedRowId.value)
+  || filteredContractSigningQueueRows.value[0]
+  || contractSigningQueueRows.value.find((row) => row.id === contractSigningSelectedRowId.value)
+  || contractSigningQueueRows.value[0]
+  || null,
+)
+const selectedContractSigningRecord = computed(() =>
+  businessContractRecords.value.find((record) => String(record?.id || '').trim() === String(selectedContractSigningRow.value?.contractId || '').trim()) || null,
+)
 const fallbackTrainingTemplateAssignments = [
   {
     id: 'training-assignee-001',
@@ -6822,6 +7129,158 @@ const syncAssignedApplicantAssessmentScores = async () => {
   )
 }
 
+const selectContractSigningRow = (rowId) => {
+  const normalizedRowId = String(rowId || '').trim()
+  contractSigningSelectedRowId.value = normalizedRowId
+  const matchedRow = contractSigningQueueRows.value.find((row) => row.id === normalizedRowId) || null
+  if (!matchedRow) return
+
+  businessContractDraft.value = buildBusinessContractDraftFromRow(matchedRow)
+  businessContractSignatureName.value = String(authUser.value?.name || businessName.value || '').trim()
+}
+
+const sendContractToApplicant = async (rowId) => {
+  const normalizedRowId = String(rowId || '').trim()
+  if (!normalizedRowId) return
+
+  selectContractSigningRow(normalizedRowId)
+  const matchedRow = contractSigningQueueRows.value.find((row) => row.id === normalizedRowId) || null
+  if (!matchedRow) return
+
+  const today = new Date().toISOString().slice(0, 10)
+  businessContractDraft.value = {
+    ...buildBusinessContractDraftFromRow(matchedRow),
+    salaryOffer: String(matchedRow.salaryOffer || '').trim() || 'To be finalized by the business',
+    employmentType: String(matchedRow.employmentType || '').trim() || 'Full-time',
+    startDate: String(matchedRow.startDate || '').trim() || today,
+    contractBody: String(matchedRow.contractBody || '').trim() || buildBusinessContractBody(matchedRow),
+  }
+
+  await saveAndSendBusinessContract()
+}
+
+const saveAndSendBusinessContract = async () => {
+  if (!canEditBusinessModule('contract-signing')) {
+    showPaymentToast('Your role has view-only access for Contract Signing.', 'warning')
+    return
+  }
+  if (isBusinessContractSaving.value) return
+
+  const draft = businessContractDraft.value
+  const requiredFields = [
+    ['contract title', draft.contractTitle],
+    ['salary offer', draft.salaryOffer],
+    ['employment type', draft.employmentType],
+    ['start date', draft.startDate],
+    ['contract body', draft.contractBody],
+  ]
+  const missingFields = requiredFields
+    .filter(([, value]) => String(value || '').trim() === '')
+    .map(([label]) => label)
+
+  if (missingFields.length) {
+    showPaymentToast(`Please complete your ${missingFields.join(', ')}.`, 'warning')
+    return
+  }
+
+  if (!draft.applicationId || !draft.applicantId || !draft.jobId) {
+    showPaymentToast('Choose an approved applicant before sending a contract.', 'warning')
+    return
+  }
+
+  try {
+    isBusinessContractSaving.value = true
+    await saveBusinessContractRecord({
+      ...draft,
+      status: 'sent',
+      workspaceOwnerId: draft.workspaceOwnerId || getWorkspaceOwnerDirectoryId(),
+      workspaceOwnerName: String(authUser.value?.name || businessName.value || 'Business Owner').trim(),
+      workspaceOwnerEmail: draft.workspaceOwnerEmail || String(authUser.value?.email || '').trim().toLowerCase(),
+      sentAt: new Date().toISOString(),
+    })
+    showPaymentToast(`Contract sent to ${draft.applicantName}. The applicant can now view and sign it.`, 'success')
+  } catch (error) {
+    showPaymentToast(error instanceof Error ? error.message : 'Unable to send this contract right now.', 'error')
+  } finally {
+    isBusinessContractSaving.value = false
+  }
+}
+
+const completeBusinessContractSigning = async ({ signatureDataUrl } = {}) => {
+  if (!canEditBusinessModule('contract-signing')) {
+    showPaymentToast('Your role has view-only access for Contract Signing.', 'warning')
+    return
+  }
+
+  const selectedRecord = selectedContractSigningRecord.value
+  if (!selectedRecord) {
+    showPaymentToast('Select a returned contract before countersigning it.', 'warning')
+    return
+  }
+  if (String(selectedRecord?.status || '').trim().toLowerCase() !== 'applicant_signed') {
+    showPaymentToast('Only contracts signed by the applicant can be countersigned by the business.', 'warning')
+    return
+  }
+  if (activeBusinessContractSigningId.value) return
+
+  try {
+    activeBusinessContractSigningId.value = String(selectedRecord.id || '').trim()
+    await signBusinessContractRecord(String(selectedRecord.id || '').trim(), {
+      businessSignatureName: businessContractSignatureName.value || authUser.value?.name || businessName.value,
+      businessSignatureDataUrl: signatureDataUrl,
+    })
+    showPaymentToast(`Contract completed for ${selectedContractSigningRow.value?.name || 'the applicant'}.`, 'success')
+  } catch (error) {
+    showPaymentToast(error instanceof Error ? error.message : 'Unable to countersign this contract right now.', 'error')
+  } finally {
+    activeBusinessContractSigningId.value = ''
+  }
+}
+
+const openBusinessContractDigitalApiSigning = async (contractId) => {
+  const normalizedContractId = String(contractId || '').trim()
+  if (!normalizedContractId || activeBusinessProviderContractId.value) return
+
+  try {
+    activeBusinessProviderContractId.value = normalizedContractId
+    const session = await createContractSigningProviderSession({
+      contractId: normalizedContractId,
+      actorRole: 'business',
+      returnUrl: typeof window !== 'undefined' ? window.location.href : '',
+    })
+    const signingUrl = String(session?.signingUrl || '').trim()
+
+    if (!signingUrl) {
+      throw new Error('No digital signing URL was returned by the provider.')
+    }
+
+    if (typeof window !== 'undefined') {
+      window.open(signingUrl, '_blank', 'noopener,noreferrer')
+    }
+
+    showPaymentToast('Digital signing page opened in a new tab. Finish the signature there, then refresh the API status here.', 'success')
+  } catch (error) {
+    showPaymentToast(error instanceof Error ? error.message : 'Unable to open the digital signing API right now.', 'error')
+  } finally {
+    activeBusinessProviderContractId.value = ''
+  }
+}
+
+const refreshBusinessContractDigitalApiStatus = async (contractId) => {
+  const normalizedContractId = String(contractId || '').trim()
+  if (!normalizedContractId || activeBusinessProviderContractId.value) return
+
+  try {
+    activeBusinessProviderContractId.value = normalizedContractId
+    await syncContractSigningProviderStatus(normalizedContractId)
+    showPaymentToast('Digital signing status refreshed from the provider.', 'success')
+  } catch (error) {
+    showPaymentToast(error instanceof Error ? error.message : 'Unable to refresh the provider status right now.', 'error')
+  } finally {
+    activeBusinessProviderContractId.value = ''
+  }
+}
+
 const assignAssessmentTemplateToApplicant = async (applicantId) => {
   if (!canEditBusinessModule('assessment-management')) {
     showPaymentToast('Your role has view-only access for Assessment Management.', 'warning')
@@ -6929,16 +7388,58 @@ const formatBusinessWorkspaceDate = (value) => {
   }).format(parsedValue)
 }
 
+const formatBusinessWorkspaceDateTime = (value) => {
+  if (!value) return ''
+
+  const parsedValue = new Date(String(value))
+  if (Number.isNaN(parsedValue.getTime())) return ''
+
+  return new Intl.DateTimeFormat('en-PH', {
+    month: 'short',
+    day: '2-digit',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(parsedValue)
+}
+
+const contractSigningLastSyncedLabel = computed(() =>
+  businessJobApplicationsLastSyncedAt.value
+    ? `Last synced from Firebase: ${formatBusinessWorkspaceDateTime(businessJobApplicationsLastSyncedAt.value)}`
+    : 'Waiting for Firebase applicant records...',
+)
+const contractSigningTraceSummary = computed(() => {
+  const ownerQueryCandidates = collectBusinessOwnerQueryCandidates()
+  const postedJobIdsForQuery = postedJobs.value
+    .map((job) => String(job?.id || '').trim())
+    .filter(Boolean)
+  const ownerIdPreview = ownerQueryCandidates.ids.length
+    ? ownerQueryCandidates.ids.join(', ')
+    : 'none'
+  const ownerEmailPreview = ownerQueryCandidates.emails.length
+    ? ownerQueryCandidates.emails.join(', ')
+    : 'none'
+
+  return `Trace scope: owner ids [${ownerIdPreview}], owner emails [${ownerEmailPreview}], posted jobs [${postedJobIdsForQuery.length}].`
+})
+
 const isApprovedBusinessApplication = (application = {}) => {
   const normalizedStatus = normalizeUserOverviewValue(application?.status || 'pending')
-  return ['accepted', 'approved', 'hired'].includes(normalizedStatus)
+  return (
+    ['accepted', 'approved', 'hired'].includes(normalizedStatus)
+    || normalizedStatus.includes('accept')
+    || normalizedStatus.includes('approv')
+    || normalizedStatus.includes('hire')
+    || normalizedStatus.includes('onboard')
+  )
 }
 
 const syncApprovedApplicantProfilesFromApplications = () => {
+  const hasPostedJobLookup = businessPostedJobIds.value.size > 0 || businessPostedJobTitles.value.size > 0
   approvedApplicantProfiles.value = businessJobApplications.value
     .filter((application) =>
       isApprovedBusinessApplication(application)
-      && isBusinessApplicationLinkedToPostedJob(application),
+      && (!hasPostedJobLookup || isBusinessApplicationLinkedToPostedJob(application)),
     )
     .map((application) => ({
       id: String(application?.id || '').trim(),
@@ -9858,6 +10359,25 @@ const hydrateBusinessWorkspaceUi = async () => {
   }
 }
 
+watch(filteredContractSigningQueueRows, (rows) => {
+  const activeId = String(contractSigningSelectedRowId.value || '').trim()
+  if (rows.some((row) => row.id === activeId)) return
+
+  const firstRow = rows[0] || null
+  contractSigningSelectedRowId.value = String(firstRow?.id || '').trim()
+  if (firstRow) {
+    businessContractDraft.value = buildBusinessContractDraftFromRow(firstRow)
+  } else {
+    businessContractDraft.value = createDefaultBusinessContractDraft()
+  }
+}, { immediate: true })
+
+watch(authUser, (user) => {
+  if (!String(businessContractSignatureName.value || '').trim()) {
+    businessContractSignatureName.value = String(user?.name || businessName.value || '').trim()
+  }
+}, { immediate: true })
+
 onMounted(async () => {
   await ensureEmployerAccess()
   if (!authUser.value) return
@@ -9871,6 +10391,7 @@ onMounted(async () => {
   startBusinessMemberEmployerSync()
   startWorkspaceJobPostsSync()
   startBusinessJobApplicationsFirestoreSync()
+  startBusinessContractFirestoreSync()
   startApplicantAssessmentScoreSync()
   restoreAdminPlanCatalog()
   restoreBusinessProfileState()
@@ -9897,6 +10418,27 @@ watch(authUser, () => {
   syncProfileFormFromAuthUser()
   applyBusinessSecurityRouteState()
 })
+
+watch(
+  () => JSON.stringify(collectBusinessOwnerQueryCandidates()),
+  (nextValue, previousValue) => {
+    if (!authUser.value) return
+    if (nextValue === previousValue) return
+    startBusinessJobApplicationsFirestoreSync()
+    startBusinessContractFirestoreSync()
+  },
+  { immediate: true },
+)
+
+watch(
+  () => JSON.stringify(postedJobs.value.map((job) => String(job?.id || '').trim()).filter(Boolean).sort()),
+  (nextValue, previousValue) => {
+    if (!authUser.value) return
+    if (nextValue === previousValue) return
+    startBusinessJobApplicationsFirestoreSync()
+  },
+  { immediate: true },
+)
 
 watch(businessNavbarNotifications, () => {
   if (isNotificationMenuOpen.value) {
@@ -10224,6 +10766,7 @@ onBeforeUnmount(() => {
   stopBusinessMemberEmployerSync()
   stopWorkspaceJobsSync()
   stopBusinessJobApplicationsSync()
+  stopBusinessContractSync()
   stopBusinessInterviewSchedulesSync()
   stopBusinessPaymentHistorySync()
   stopApplicantAssessmentScoreSync()
@@ -10347,105 +10890,45 @@ onBeforeUnmount(() => {
       <div class="business-sidebar__section-label business-sidebar__section-label--headline">Workspace</div>
 
       <TransitionGroup name="business-sidebar-reveal" tag="nav" class="business-sidebar__nav" aria-label="Business sidebar">
-        <button
-          v-if="sidebarGroups.some((group) => group.id === 'dashboard' && group.items.some((item) => item.id === 'dashboard'))"
-          key="dashboard-link"
-          type="button"
-          class="business-sidebar__link business-sidebar__link--group"
-          :class="{ 'is-active': activeSection === 'dashboard' }"
-          @click="handleSidebarSectionClick({ id: 'dashboard' })"
-        >
-          <span class="business-sidebar__link-main">
-            <i class="bi bi-grid-1x2-fill" aria-hidden="true" />
-            <span>Dashboard</span>
-          </span>
-        </button>
-
         <div
-          v-for="group in sidebarGroups.filter((entry) => entry.id !== 'dashboard')"
+          v-for="group in sidebarGroups"
           :key="group.id"
-          class="business-sidebar__dropdown-group"
+          class="business-sidebar__dropdown-group business-sidebar__dropdown-group--static"
         >
-          <button
-            type="button"
-            class="business-sidebar__link business-sidebar__link--group"
-            :class="{ 'is-active-soft': activeSidebarGroup === group.id || group.items.some((item) => item.id === activeSection) }"
-            :aria-expanded="expandedSidebarGroups.includes(group.id) ? 'true' : 'false'"
-            @click="openSidebarGroup(group)"
+          <div
+            class="business-sidebar__link business-sidebar__link--group business-sidebar__link--static"
+            :class="{ 'is-active-soft': group.items.some((item) => item.id === activeSection) }"
           >
             <span class="business-sidebar__link-main">
               <i :class="group.icon" aria-hidden="true" />
               <span>{{ group.label }}</span>
             </span>
-            <span class="business-sidebar__chevron" :class="{ 'is-open': expandedSidebarGroups.includes(group.id) }">
-              <i class="bi bi-chevron-down" aria-hidden="true" />
-            </span>
-          </button>
+          </div>
 
-          <Transition name="business-submenu-collapse">
-            <div
-              v-if="expandedSidebarGroups.includes(group.id)"
-              class="business-sidebar__submenu"
-              :aria-label="`${group.label} submenu`"
+          <div
+            class="business-sidebar__submenu business-sidebar__submenu--always-open"
+            :aria-label="`${group.label} submenu`"
+          >
+            <button
+              v-for="item in group.items"
+              :key="item.id"
+              :ref="(element) => setSidebarLinkRef(item.id, element)"
+              type="button"
+              class="business-sidebar__submenu-item"
+              :class="{
+                'is-active': activeSection === item.id,
+                'business-guide-target': isPremiumGuideTarget('sidebar-new', item.id),
+              }"
+              @click="handleSidebarSectionClick(item)"
             >
-              <button
-                v-for="item in group.items"
-                :key="item.id"
-                :ref="(element) => setSidebarLinkRef(item.id, element)"
-                type="button"
-                class="business-sidebar__submenu-item"
-                :class="{
-                  'is-active': activeSection === item.id,
-                  'business-guide-target': isPremiumGuideTarget('sidebar-new', item.id),
-                }"
-                @click="handleSidebarSectionClick(item)"
-              >
-                <span class="business-sidebar__link-main">
-                  <i :class="getSidebarItemIcon(item.id)" aria-hidden="true" />
-                  <span>{{ item.label }}</span>
-                </span>
-              </button>
-            </div>
-          </Transition>
+              <span class="business-sidebar__link-main">
+                <i :class="getSidebarItemIcon(item.id)" aria-hidden="true" />
+                <span>{{ item.label }}</span>
+              </span>
+            </button>
+          </div>
         </div>
       </TransitionGroup>
-
-      <div class="business-sidebar__spacer" />
-
-      <div class="business-sidebar__secondary">
-        <div class="business-sidebar__section-label">Quick Access</div>
-        <div class="business-sidebar__secondary-links">
-          <button type="button" class="business-sidebar__footer-link" :class="{ 'is-active': activeSection === 'subscriptions' }" @click="activeSection = 'subscriptions'">
-            <span class="business-sidebar__link-main">
-              <i class="bi bi-stars" aria-hidden="true" />
-              <span>Subscriptions</span>
-            </span>
-          </button>
-          <button type="button" class="business-sidebar__footer-link" :class="{ 'is-active': activeSection === 'profile' }" @click="activeSection = 'profile'">
-            <span class="business-sidebar__link-main">
-              <i class="bi bi-person-circle" aria-hidden="true" />
-              <span>Edit Profile</span>
-            </span>
-          </button>
-          <button type="button" class="business-sidebar__footer-link" :disabled="isLogoutSubmitting" @click="openLogoutConfirm">
-            <span class="business-sidebar__link-main">
-              <i class="bi bi-box-arrow-right" aria-hidden="true" />
-              <span>{{ isLogoutSubmitting ? 'Logging Out...' : 'Log Out' }}</span>
-            </span>
-          </button>
-        </div>
-      </div>
-
-      <section class="business-sidebar__profile" aria-label="Business profile">
-        <div class="business-sidebar__profile-avatar">
-          <img v-if="businessAvatar" :src="businessAvatar" alt="Business avatar" class="business-sidebar__profile-image" />
-          <template v-else>{{ businessInitials }}</template>
-        </div>
-        <div class="business-sidebar__profile-meta">
-          <strong>{{ businessName }}</strong>
-          <span>{{ businessEmail }}</span>
-        </div>
-      </section>
     </aside>
 
     <section class="business-main">
@@ -11607,6 +12090,341 @@ onBeforeUnmount(() => {
                       </tr>
                     </tbody>
                   </table>
+                </div>
+              </article>
+            </section>
+
+            <section v-else-if="activeSection === 'contract-signing'" class="business-user-management">
+              <div class="business-user-management__lead">
+                <div class="business-user-management__copy">
+                  <p class="business-user-management__eyebrow">Offer & Onboarding</p>
+                  <h2>Send contracts to approved applicants</h2>
+                  <p>
+                    Only approved applicants who applied to this business appear here. Employee records are not included in this contract-signing list.
+                  </p>
+                </div>
+                <div class="business-user-management__lead-meta">
+                  <span class="business-user-management__panel-chip">{{ contractSigningQueueRows.length }} applicants</span>
+                  <span class="business-user-management__panel-chip">{{ contractSigningOverviewCards[3]?.value || '0' }} completed</span>
+                </div>
+              </div>
+
+              <article class="business-user-management__panel">
+                <div class="business-user-management__panel-head">
+                  <div>
+                    <p class="business-user-management__panel-label">Contract Signing</p>
+                    <h3>Approved applicant table</h3>
+                    <p class="business-user-management__sheet-copy">
+                      Approved applicant applications appear here. Use the action button to send a contract for digital signing.
+                    </p>
+                    <small class="contract-signing-queue__sync-note">{{ contractSigningLastSyncedLabel }}</small>
+                  </div>
+                  <div class="contract-signing-queue__panel-actions">
+                    <button
+                      type="button"
+                      class="contract-signing-queue__action contract-signing-queue__action--ghost"
+                      @click="startBusinessJobApplicationsFirestoreSync()"
+                    >
+                      <i class="bi bi-arrow-clockwise" aria-hidden="true" />
+                      <span>Refresh Fetch</span>
+                    </button>
+                    <span class="business-user-management__panel-chip">{{ filteredContractSigningQueueRows.length }} applicants</span>
+                  </div>
+                </div>
+
+                <div class="business-user-management__table-wrap contract-signing-queue__table-shell">
+                  <table class="business-user-management__table">
+                    <thead>
+                      <tr>
+                        <th>Applicant</th>
+                        <th>Email</th>
+                        <th>Role</th>
+                        <th>Status</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr
+                        v-for="candidate in filteredContractSigningQueueRows"
+                        :key="candidate.id"
+                        class="contract-signing-queue__row"
+                        :class="{ 'is-selected': candidate.id === contractSigningSelectedRowId }"
+                      >
+                        <td>
+                          <div class="contract-signing-queue__applicant">
+                            <span class="contract-signing-queue__avatar">{{ String(candidate.name || 'A').charAt(0).toUpperCase() }}</span>
+                            <div class="business-user-management__meta contract-signing-queue__applicant-copy">
+                              <strong>{{ candidate.name }}</strong>
+                              <small>ID: {{ candidate.applicationId || candidate.id }}</small>
+                              <small>{{ candidate.jobId ? `Job: ${candidate.jobId}` : 'No job id' }}</small>
+                            </div>
+                          </div>
+                        </td>
+                        <td>{{ candidate.email }}</td>
+                        <td>
+                          <div class="contract-signing-queue__stack">
+                            <strong>{{ candidate.role }}</strong>
+                            <small>{{ candidate.contractTitle || 'Employment Contract' }}</small>
+                          </div>
+                        </td>
+                        <td>
+                          <div class="contract-signing-queue__status">
+                            <span class="business-user-management__access-badge" :class="candidate.statusBadgeClass">
+                              {{ candidate.statusLabel }}
+                            </span>
+                            <small class="contract-signing-queue__hint">
+                              {{
+                                candidate.status === 'completed'
+                                  ? 'Fully signed'
+                                  : candidate.status === 'applicant_signed'
+                                    ? 'Applicant finished signing'
+                                    : candidate.status === 'sent'
+                                      ? 'Waiting for applicant'
+                                      : candidate.isApprovedApplication
+                                        ? `Ready to send ΓÇó ${candidate.recruitmentStatusLabel}`
+                                        : `Approve first ΓÇó ${candidate.recruitmentStatusLabel}`
+                              }}
+                            </small>
+                          </div>
+                        </td>
+                        <td>
+                          <div class="contract-signing-queue__actions">
+                            <button
+                              v-if="candidate.canSend"
+                              type="button"
+                              class="contract-signing-queue__action contract-signing-queue__action--primary"
+                              :title="candidate.contractId ? 'Resend contract' : 'Send contract'"
+                              :aria-label="candidate.contractId ? 'Resend contract' : 'Send contract'"
+                              :disabled="isBusinessContractSaving"
+                              @click="sendContractToApplicant(candidate.id)"
+                            >
+                              <i class="bi bi-send-check" aria-hidden="true" />
+                              <span>
+                                {{
+                                  isBusinessContractSaving && contractSigningSelectedRowId === candidate.id
+                                    ? 'Sending...'
+                                    : candidate.contractId
+                                      ? 'Resend Contract'
+                                      : 'Send Contract'
+                                }}
+                              </span>
+                            </button>
+                            <button
+                              v-if="candidate.canBusinessSign"
+                              type="button"
+                              class="contract-signing-queue__action contract-signing-queue__action--success"
+                              title="Open digital API sign"
+                              aria-label="Open digital API sign"
+                              :disabled="activeBusinessProviderContractId === candidate.contractId"
+                              @click="openBusinessContractDigitalApiSigning(candidate.contractId)"
+                            >
+                              <i class="bi bi-box-arrow-up-right" aria-hidden="true" />
+                              <span>{{ activeBusinessProviderContractId === candidate.contractId ? 'Opening API...' : 'Open Digital API' }}</span>
+                            </button>
+                            <button
+                              v-if="candidate.providerEnvelopeId"
+                              type="button"
+                              class="contract-signing-queue__action contract-signing-queue__action--ghost"
+                              :disabled="activeBusinessProviderContractId === candidate.contractId"
+                              @click="refreshBusinessContractDigitalApiStatus(candidate.contractId)"
+                            >
+                              <i class="bi bi-arrow-clockwise" aria-hidden="true" />
+                              <span>Refresh API</span>
+                            </button>
+                            <span
+                              v-if="!candidate.canSend && !candidate.canBusinessSign && !candidate.providerEnvelopeId"
+                              class="contract-signing-queue__state-note"
+                              :class="candidate.status === 'completed' ? 'is-complete' : candidate.isApprovedApplication ? 'is-pending' : 'is-blocked'"
+                            >
+                              <i :class="candidate.status === 'completed' ? 'bi bi-patch-check-fill' : candidate.isApprovedApplication ? 'bi bi-hourglass-split' : 'bi bi-lock-fill'" aria-hidden="true" />
+                              <span>{{ candidate.status === 'completed' ? 'Completed' : candidate.isApprovedApplication ? 'Sent' : 'Approve First' }}</span>
+                            </span>
+                          </div>
+                        </td>
+                      </tr>
+                      <tr v-if="!filteredContractSigningQueueRows.length" class="contract-signing-queue__empty-row">
+                        <td colspan="5" class="contract-signing-queue__empty-cell">
+                          <div class="contract-signing-queue__empty-copy">
+                            <strong>No approved applicants are ready for contract signing yet.</strong>
+                            <p>Approved applicant rows for this business will appear here once matching approved application records are found in Firebase for the current owner scope.</p>
+                            <small class="contract-signing-queue__sync-note">{{ contractSigningTraceSummary }}</small>
+                            <button
+                              type="button"
+                              class="contract-signing-queue__action contract-signing-queue__action--ghost"
+                              @click="startBusinessJobApplicationsFirestoreSync()"
+                            >
+                              <i class="bi bi-arrow-clockwise" aria-hidden="true" />
+                              <span>Refresh Fetch</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </article>
+
+              <article v-if="false && selectedContractSigningRow" class="business-user-management__panel business-user-management__panel--admin-create">
+                <div class="business-user-management__sheet-header">
+                  <div>
+                    <p class="business-user-management__panel-label">Contract Composer</p>
+                    <h3>{{ selectedContractSigningRow.name }} ΓÇó {{ selectedContractSigningRow.role }}</h3>
+                    <p class="business-user-management__sheet-copy">
+                      Fill in the contract details, then send the document to the applicant for digital signing.
+                    </p>
+                  </div>
+                  <span class="business-user-management__panel-chip">{{ selectedContractSigningRow.statusLabel }}</span>
+                </div>
+
+                <fieldset
+                  class="business-user-management__fieldset business-user-management__fieldset--sheet"
+                  :disabled="!canEditBusinessModule('contract-signing') || !selectedContractSigningRow.canSend || isBusinessContractSaving"
+                >
+                  <div class="business-user-management__grid business-user-management__grid--two">
+                    <label class="business-user-management__field business-user-management__field--sheet">
+                      <span>Contract Title</span>
+                      <input v-model="businessContractDraft.contractTitle" type="text" placeholder="Employment Contract" />
+                    </label>
+
+                    <label class="business-user-management__field business-user-management__field--sheet">
+                      <span>Salary Offer</span>
+                      <input v-model="businessContractDraft.salaryOffer" type="text" placeholder="PHP 18,000 / month" />
+                    </label>
+                  </div>
+
+                  <div class="business-user-management__grid business-user-management__grid--two">
+                    <label class="business-user-management__field business-user-management__field--sheet">
+                      <span>Employment Type</span>
+                      <select v-model="businessContractDraft.employmentType">
+                        <option value="Full-time">Full-time</option>
+                        <option value="Part-time">Part-time</option>
+                        <option value="Project-based">Project-based</option>
+                        <option value="Probationary">Probationary</option>
+                      </select>
+                    </label>
+
+                    <label class="business-user-management__field business-user-management__field--sheet">
+                      <span>Start Date</span>
+                      <input v-model="businessContractDraft.startDate" type="date" />
+                    </label>
+                  </div>
+
+                  <label class="business-user-management__field business-user-management__field--sheet">
+                    <span>Hiring Notes</span>
+                    <textarea v-model="businessContractDraft.notes" rows="3" placeholder="Add onboarding notes, reporting line, or clause reminders." />
+                  </label>
+
+                  <label class="business-user-management__field business-user-management__field--sheet">
+                    <span>Contract Body</span>
+                    <textarea v-model="businessContractDraft.contractBody" rows="10" placeholder="Type the contract terms here." />
+                  </label>
+
+                  <div class="business-user-management__actions business-user-management__actions--sheet">
+                    <button
+                      type="button"
+                      class="business-user-management__action-btn business-user-management__action-btn--secondary"
+                      @click="businessContractDraft = buildBusinessContractDraftFromRow(selectedContractSigningRow)"
+                    >
+                      <i class="bi bi-arrow-counterclockwise" aria-hidden="true" />
+                      Reset Draft
+                    </button>
+                    <button
+                      type="button"
+                      class="business-user-management__action-btn business-user-management__action-btn--primary"
+                      @click="saveAndSendBusinessContract"
+                    >
+                      <i class="bi bi-send-check" aria-hidden="true" />
+                      {{ isBusinessContractSaving ? 'Sending Contract...' : selectedContractSigningRow.contractId ? 'Update and Resend' : 'Send Contract' }}
+                    </button>
+                  </div>
+                </fieldset>
+
+                <p v-if="!selectedContractSigningRow.canSend" class="business-user-management__notice">
+                  This contract is no longer editable here because it already moved past the sending stage.
+                </p>
+              </article>
+
+              <article
+                v-if="selectedContractSigningRow && (selectedContractSigningRow.canBusinessSign || selectedContractSigningRow.status === 'completed')"
+                class="business-user-management__panel"
+              >
+                <div class="business-user-management__panel-head">
+                  <div>
+                    <p class="business-user-management__panel-label">Signature Progress</p>
+                    <h3>{{ selectedContractSigningRow.name }} ΓÇó {{ selectedContractSigningRow.role }}</h3>
+                  </div>
+                  <span class="business-user-management__panel-chip">{{ selectedContractSigningRow.statusLabel }}</span>
+                </div>
+
+                <div class="business-user-management__access-sections">
+                  <article class="business-user-management__access-group">
+                    <div class="business-user-management__access-group-head">
+                      <span class="business-user-management__access-group-title">
+                        <i class="bi bi-journal-check" aria-hidden="true" />
+                        Signing Timeline
+                      </span>
+                    </div>
+
+                    <div class="business-user-management__access-list">
+                      <div class="business-user-management__access-item">
+                        <div class="business-user-management__access-copy">
+                          <strong>Sent to applicant</strong>
+                          <small>{{ selectedContractSigningRow.sentAt ? `Contract delivered ${formatBusinessWorkspaceDate(selectedContractSigningRow.sentAt)}` : 'Contract has not been sent yet.' }}</small>
+                        </div>
+                        <span class="business-user-management__access-badge" :class="selectedContractSigningRow.sentAt ? 'is-view' : 'is-hidden'">
+                          {{ selectedContractSigningRow.sentAt ? 'Sent' : 'Pending' }}
+                        </span>
+                      </div>
+
+                      <div class="business-user-management__access-item">
+                        <div class="business-user-management__access-copy">
+                          <strong>Applicant signature</strong>
+                          <small>{{ selectedContractSigningRow.applicantSignedAt ? `Applicant signed on ${formatBusinessWorkspaceDate(selectedContractSigningRow.applicantSignedAt)}` : 'Waiting for applicant digital signature.' }}</small>
+                        </div>
+                        <span class="business-user-management__access-badge" :class="selectedContractSigningRow.applicantSignedAt ? 'is-edit' : 'is-hidden'">
+                          {{ selectedContractSigningRow.applicantSignedAt ? 'Returned' : 'Pending' }}
+                        </span>
+                      </div>
+
+                      <div class="business-user-management__access-item">
+                        <div class="business-user-management__access-copy">
+                          <strong>Business countersign</strong>
+                          <small>{{ selectedContractSigningRow.businessSignedAt ? `Business signed on ${formatBusinessWorkspaceDate(selectedContractSigningRow.businessSignedAt)}` : 'Business signature is still needed to complete the contract.' }}</small>
+                        </div>
+                        <span class="business-user-management__access-badge" :class="selectedContractSigningRow.businessSignedAt ? 'is-full' : 'is-hidden'">
+                          {{ selectedContractSigningRow.businessSignedAt ? 'Completed' : 'Pending' }}
+                        </span>
+                      </div>
+                    </div>
+                  </article>
+                </div>
+
+                <div v-if="selectedContractSigningRecord?.applicantSignatureDataUrl" class="business-user-management__role-preview">
+                  <div class="business-user-management__role-preview-head">
+                    <span class="business-user-management__panel-chip">Applicant Signature</span>
+                  </div>
+                  <img
+                    :src="selectedContractSigningRecord.applicantSignatureDataUrl"
+                    :alt="`${selectedContractSigningRow.name} signature`"
+                    style="max-width: 18rem; width: 100%; min-height: 7rem; object-fit: contain; border: 1px dashed rgba(129, 169, 143, 0.56); border-radius: 1rem; background: #fff; padding: 0.75rem;"
+                  >
+                </div>
+
+                <DigitalSignaturePad
+                  v-if="selectedContractSigningRow.canBusinessSign"
+                  :signer-name="businessContractSignatureName"
+                  :is-submitting="activeBusinessContractSigningId === selectedContractSigningRecord?.id"
+                  :show-consent="false"
+                  title="Business Countersign"
+                  description="Once the business signature is added, the contract becomes fully signed for both parties."
+                  signer-name-label="Business Signer Name"
+                  submit-label="Complete Contract"
+                  @update:signer-name="businessContractSignatureName = $event"
+                  @submit="completeBusinessContractSigning"
+                />
+
+                <div v-else class="business-user-management__notice">
+                  The contract is already complete and fully signed by both parties.
                 </div>
               </article>
             </section>
@@ -14971,3 +15789,376 @@ onBeforeUnmount(() => {
 
   </div>
 </template>
+<style scoped>
+.business-sidebar__dropdown-group--static {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.business-sidebar__link--static {
+  pointer-events: none;
+}
+
+.business-sidebar__submenu--always-open {
+  display: grid;
+}
+
+.contract-signing-queue__table-shell {
+  overflow: hidden;
+  border: 1px solid rgba(129, 169, 143, 0.2);
+  border-radius: 1.25rem;
+  background: #ffffff;
+}
+
+.contract-signing-queue__filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.contract-signing-queue__summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.9rem;
+  margin-bottom: 1rem;
+}
+
+.contract-signing-queue__panel-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.contract-signing-queue__sync-note {
+  display: inline-block;
+  margin-top: 0.22rem;
+  font-size: 0.84rem;
+  color: #6f7d75;
+}
+
+.contract-signing-queue__summary-card {
+  display: grid;
+  gap: 0.35rem;
+  padding: 1rem 1.05rem;
+  border: 1px solid rgba(129, 169, 143, 0.18);
+  border-radius: 1rem;
+  background: linear-gradient(180deg, rgba(250, 252, 251, 0.98) 0%, rgba(242, 248, 245, 0.96) 100%);
+}
+
+.contract-signing-queue__summary-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #698173;
+}
+
+.contract-signing-queue__summary-value {
+  font-size: 1.45rem;
+  line-height: 1;
+  color: #1f3527;
+}
+
+.contract-signing-queue__summary-card p {
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: #6f7d75;
+}
+
+.contract-signing-queue__filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-height: 2.5rem;
+  padding: 0.62rem 0.95rem;
+  border: 1px solid rgba(129, 169, 143, 0.22);
+  border-radius: 999px;
+  background: #ffffff;
+  color: #314038;
+  cursor: pointer;
+  transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
+}
+
+.contract-signing-queue__filter-chip:hover {
+  transform: translateY(-1px);
+  background: rgba(244, 249, 246, 0.98);
+}
+
+.contract-signing-queue__filter-chip.is-active {
+  border-color: rgba(47, 143, 91, 0.32);
+  background: linear-gradient(135deg, rgba(223, 246, 231, 0.96) 0%, rgba(207, 236, 217, 0.98) 100%);
+  color: #1f6b43;
+}
+
+.contract-signing-queue__filter-chip span {
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+
+.contract-signing-queue__filter-chip strong {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.7rem;
+  min-height: 1.7rem;
+  padding: 0 0.45rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.85);
+  font-size: 0.8rem;
+  line-height: 1;
+}
+
+.contract-signing-queue__row {
+  transition: background-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.contract-signing-queue__row:hover {
+  background: rgba(243, 249, 245, 0.9);
+}
+
+.contract-signing-queue__row.is-selected {
+  background: rgba(234, 245, 238, 0.98);
+}
+
+.contract-signing-queue__row td {
+  vertical-align: top;
+}
+
+.contract-signing-queue__applicant {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.85rem;
+}
+
+.contract-signing-queue__applicant-copy {
+  display: grid;
+  gap: 0.18rem;
+}
+
+.contract-signing-queue__applicant-copy small {
+  color: #6f7d75;
+  font-size: 0.76rem;
+}
+
+.contract-signing-queue__avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.6rem;
+  height: 2.6rem;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: linear-gradient(135deg, #d8eadf 0%, #c3dfcd 100%);
+  color: #245c3d;
+  font-size: 1rem;
+  font-weight: 800;
+}
+
+.contract-signing-queue__stack {
+  display: grid;
+  gap: 0.28rem;
+}
+
+.contract-signing-queue__stack strong {
+  line-height: 1.45;
+  color: #25352a;
+}
+
+.contract-signing-queue__stack small,
+.contract-signing-queue__hint {
+  font-size: 0.84rem;
+  line-height: 1.55;
+  color: #6f7d75;
+}
+
+.contract-signing-queue__status {
+  display: grid;
+  justify-items: start;
+  gap: 0.45rem;
+}
+
+.contract-signing-queue__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
+.contract-signing-queue__action,
+.contract-signing-queue__state-note {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 2.35rem;
+  padding: 0.62rem 0.9rem;
+  border-radius: 999px;
+  font-size: 0.84rem;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.contract-signing-queue__action {
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: transform 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+}
+
+.contract-signing-queue__action:hover {
+  transform: translateY(-1px);
+}
+
+.contract-signing-queue__action--ghost {
+  border-color: rgba(129, 169, 143, 0.28);
+  background: #ffffff;
+  color: #2d3c32;
+}
+
+.contract-signing-queue__action--primary {
+  background: linear-gradient(135deg, #2f8f5b 0%, #256a44 100%);
+  color: #ffffff;
+  box-shadow: 0 12px 26px rgba(47, 143, 91, 0.18);
+}
+
+.contract-signing-queue__action--success {
+  background: linear-gradient(135deg, #dff6e7 0%, #c9ebd5 100%);
+  color: #1f6b43;
+  border-color: rgba(76, 148, 104, 0.18);
+}
+
+.contract-signing-queue__state-note {
+  border: 1px solid rgba(129, 169, 143, 0.18);
+}
+
+.contract-signing-queue__state-note.is-complete {
+  background: #e6f7ed;
+  color: #1f6b43;
+}
+
+.contract-signing-queue__state-note.is-pending {
+  background: #fff5db;
+  color: #9b6a07;
+}
+
+.contract-signing-queue__state-note.is-blocked {
+  background: #eef1f4;
+  color: #5d6874;
+}
+
+.contract-signing-queue__empty {
+  display: grid;
+  justify-items: center;
+  gap: 0.8rem;
+  padding: 2.25rem 1.5rem;
+  border-radius: 1.25rem;
+  border: 1px dashed rgba(129, 169, 143, 0.32);
+  background: linear-gradient(180deg, rgba(251, 253, 252, 0.98) 0%, rgba(244, 249, 246, 0.95) 100%);
+  text-align: center;
+}
+
+.contract-signing-queue__empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 3.5rem;
+  height: 3.5rem;
+  border-radius: 1rem;
+  background: rgba(216, 234, 223, 0.78);
+  color: #2b6b46;
+  font-size: 1.4rem;
+}
+
+.contract-signing-queue__empty strong {
+  color: #2b3b31;
+  font-size: 1.05rem;
+}
+
+.contract-signing-queue__empty p {
+  max-width: 36rem;
+  margin: 0;
+  color: #6f7d75;
+  line-height: 1.6;
+}
+
+.contract-signing-queue__empty .contract-signing-queue__action {
+  margin-top: 0.25rem;
+}
+
+.contract-signing-queue__empty-row td {
+  border-bottom: none;
+}
+
+.contract-signing-queue__empty-cell {
+  padding: 0 !important;
+}
+
+.contract-signing-queue__empty-copy {
+  display: grid;
+  justify-items: center;
+  gap: 0.7rem;
+  padding: 2.2rem 1.5rem;
+  text-align: center;
+}
+
+.contract-signing-queue__empty-copy strong {
+  color: #2b3b31;
+  font-size: 1.05rem;
+}
+
+.contract-signing-queue__empty-copy p {
+  max-width: 42rem;
+  margin: 0;
+  color: #6f7d75;
+  line-height: 1.6;
+}
+
+@media (max-width: 900px) {
+  .contract-signing-queue__summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .contract-signing-queue__summary {
+    grid-template-columns: 1fr;
+    gap: 0.7rem;
+  }
+
+  .contract-signing-queue__panel-actions {
+    justify-content: flex-start;
+  }
+
+  .contract-signing-queue__filters {
+    gap: 0.55rem;
+  }
+
+  .contract-signing-queue__filter-chip {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .contract-signing-queue__applicant {
+    gap: 0.65rem;
+  }
+
+  .contract-signing-queue__avatar {
+    width: 2.3rem;
+    height: 2.3rem;
+    font-size: 0.92rem;
+  }
+
+  .contract-signing-queue__actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .contract-signing-queue__action,
+  .contract-signing-queue__state-note {
+    width: 100%;
+  }
+}
+</style>
