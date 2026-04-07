@@ -37,6 +37,10 @@ const waitForAuthReady = () =>
   typeof auth.authStateReady === 'function' ? auth.authStateReady() : Promise.resolve()
 const uniqueTextValues = (values = []) => [...new Set(values.map((value) => text(value)).filter(Boolean))]
 const uniqueEmailValues = (values = []) => [...new Set(values.map((value) => normalizeEmail(value)).filter(Boolean))]
+const resolveAuthorizedUserIds = (fallbackValues = []) =>
+  uniqueTextValues([text(auth.currentUser?.uid), ...fallbackValues])
+const resolveAuthorizedEmails = (fallbackValues = []) =>
+  uniqueEmailValues([normalizeEmail(auth.currentUser?.email), ...fallbackValues])
 const parseContractActivityTime = (record = {}) =>
   Math.max(
     Date.parse(String(record?.updatedAt || record?.updated_at || '').trim()) || 0,
@@ -297,29 +301,89 @@ export const syncContractSigningProviderStatus = async (contractId) => {
   return response?.data || null
 }
 
-export const subscribeToBusinessContracts = (workspaceOwnerId, handleNext, handleError) => {
-  const normalizedWorkspaceOwnerId = text(workspaceOwnerId)
-  if (!normalizedWorkspaceOwnerId) {
+export const subscribeToBusinessContracts = (workspaceOwnerOptions, handleNext, handleError) => {
+  const options = workspaceOwnerOptions && typeof workspaceOwnerOptions === 'object'
+    ? workspaceOwnerOptions
+    : { workspaceOwnerId: workspaceOwnerOptions }
+  const workspaceOwnerIds = resolveAuthorizedUserIds([
+    ...(Array.isArray(options?.workspaceOwnerIds) ? options.workspaceOwnerIds : []),
+    options?.workspaceOwnerId,
+    options?.ownerId,
+  ])
+  const workspaceOwnerEmails = resolveAuthorizedEmails([
+    ...(Array.isArray(options?.workspaceOwnerEmails) ? options.workspaceOwnerEmails : []),
+    options?.workspaceOwnerEmail,
+    options?.ownerEmail,
+  ])
+
+  if (!workspaceOwnerIds.length && !workspaceOwnerEmails.length) {
     if (typeof handleNext === 'function') handleNext([])
     return () => {}
   }
 
-  return onSnapshot(
-    query(
-      collection(db, CONTRACT_SIGNING_COLLECTION),
-      where('workspace_owner_id', '==', normalizedWorkspaceOwnerId),
-    ),
-    (snapshot) => {
-      const rows = sortContractRows(snapshot.docs.map((entry) => normalizeContractSigningRecord({
+  const recordsBySource = new Map()
+  const stopHandlers = []
+  const emitRows = () => {
+    const mergedRows = new Map()
+
+    recordsBySource.forEach((sourceRows) => {
+      sourceRows.forEach((record, recordId) => {
+        const currentRecord = mergedRows.get(recordId)
+        if (!currentRecord || parseContractActivityTime(record) >= parseContractActivityTime(currentRecord)) {
+          mergedRows.set(recordId, record)
+        }
+      })
+    })
+
+    if (typeof handleNext === 'function') handleNext(sortContractRows([...mergedRows.values()]))
+  }
+  const syncSnapshot = (sourceKey, snapshot) => {
+    const nextRows = new Map()
+
+    snapshot.docs.forEach((entry) => {
+      nextRows.set(entry.id, normalizeContractSigningRecord({
         id: entry.id,
         ...entry.data(),
-      })))
-      if (typeof handleNext === 'function') handleNext(rows)
-    },
-    (error) => {
-      if (typeof handleError === 'function') handleError(error)
-    },
-  )
+      }))
+    })
+
+    recordsBySource.set(sourceKey, nextRows)
+    emitRows()
+  }
+
+  workspaceOwnerIds.forEach((ownerId) => {
+    const sourceKey = `workspace-owner:${ownerId}`
+    stopHandlers.push(onSnapshot(
+      query(
+        collection(db, CONTRACT_SIGNING_COLLECTION),
+        where('workspace_owner_id', '==', ownerId),
+      ),
+      (snapshot) => syncSnapshot(sourceKey, snapshot),
+      (error) => {
+        if (typeof handleError === 'function') handleError(error)
+      },
+    ))
+  })
+
+  workspaceOwnerEmails.forEach((ownerEmail) => {
+    const sourceKey = `workspace-owner-email:${ownerEmail}`
+    stopHandlers.push(onSnapshot(
+      query(
+        collection(db, CONTRACT_SIGNING_COLLECTION),
+        where('workspace_owner_email', '==', ownerEmail),
+      ),
+      (snapshot) => syncSnapshot(sourceKey, snapshot),
+      (error) => {
+        if (typeof handleError === 'function') handleError(error)
+      },
+    ))
+  })
+
+  return () => {
+    stopHandlers.forEach((stop) => {
+      if (typeof stop === 'function') stop()
+    })
+  }
 }
 
 export const subscribeToApplicantContracts = (options = {}, handleNext, handleError) => {

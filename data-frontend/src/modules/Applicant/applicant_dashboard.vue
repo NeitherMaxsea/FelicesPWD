@@ -7,6 +7,7 @@ import ApplicantMyProfile from '@/modules/Applicant/applicant-myprofile.vue'
 import ApplicantNavbar from '@/modules/Applicant/applicant_navbar.vue'
 import ApplicantApplications from '@/modules/Applicant/applicant_applications.vue'
 import ApplicantFindJobs from '@/modules/Applicant/applicant_findjobs.vue'
+import ApplicantJobOffers from '@/modules/Applicant/applicant_job_offers.vue'
 import ApplicantInterviews from '@/modules/Applicant/applicant_interviews.vue'
 import ApplicantSidebar from '@/modules/Applicant/applicant_sidebar.vue'
 import ApplicantTechnicalAssessment from '@/modules/Applicant/applicant_technical_assessment.vue'
@@ -42,6 +43,11 @@ import {
   createContractSigningProviderSession,
   syncContractSigningProviderStatus,
 } from '@/lib/contract_signing'
+import {
+  buildJobOfferRecordFromApplication,
+  saveJobOfferRecord,
+  subscribeToApplicantJobOffers,
+} from '@/lib/job_offers'
 import { mediaUrl } from '@/lib/media'
 
 const router = useRouter()
@@ -95,7 +101,9 @@ const liveApplicantInterviewSchedules = ref([])
 const liveApplicantAssessmentAssignments = ref([])
 const liveApplicantTrainingAssignments = ref([])
 const applicantJobDocumentStates = ref({})
+const liveApplicantJobOffers = ref([])
 const liveApplicantContracts = ref([])
+const activeApplicantJobOfferActionId = ref('')
 const activeApplicantContractId = ref('')
 const applicantContractSignatureName = ref('')
 const applicantContractConsentChecked = ref(false)
@@ -146,6 +154,7 @@ let stopApplicantApplicationsSubscription = null
 let stopApplicantInterviewSchedulesSubscription = null
 let stopApplicantAssessmentAssignmentsSubscription = null
 let stopApplicantTrainingAssignmentsSubscription = null
+let stopApplicantJobOffersSubscription = null
 let stopApplicantContractsSubscription = null
 let stopApplicantJobDocumentStatesSubscription = null
 let stopAuthUserProfileSync = null
@@ -181,6 +190,7 @@ const APPLICANT_MODULE_LABELS = {
   'help-center': 'Help Center',
   'find-jobs': 'Find Jobs',
   applications: 'My Applications',
+  'job-offers': 'Job Offers',
   interviews: 'Interviews',
   'technical-assessment': 'Technical Assessment',
   contracts: 'Contracts',
@@ -243,7 +253,16 @@ const applicantModuleAccess = computed(() => {
     || []
   const normalizedModules = normalizeApplicantModuleAccess(persistedModules)
 
-  return normalizedModules.length ? normalizedModules : DEFAULT_APPLICANT_MODULE_ACCESS
+  if (!normalizedModules.length) return DEFAULT_APPLICANT_MODULE_ACCESS
+
+  const modulesById = new Map(
+    DEFAULT_APPLICANT_MODULE_ACCESS.map((module) => [module.id, module]),
+  )
+  normalizedModules.forEach((module) => {
+    modulesById.set(module.id, module)
+  })
+
+  return [...modulesById.values()]
 })
 
 const applicantModuleAccessMap = computed(() =>
@@ -277,7 +296,7 @@ const canViewApplicantModule = (moduleId) => {
 }
 
 const resolveFirstAvailableApplicantSection = () => {
-  const preferredSections = ['overview', 'find-jobs', 'applications', 'technical-assessment', 'interviews', 'profile', 'settings']
+  const preferredSections = ['overview', 'find-jobs', 'applications', 'job-offers', 'technical-assessment', 'interviews', 'contracts', 'profile', 'settings']
   return preferredSections.find((sectionId) => canViewApplicantModule(sectionId)) || 'overview'
 }
 
@@ -322,6 +341,79 @@ const activeApplicantApplicationIdByJobId = computed(() => {
   return new Map(
     [...lookup.entries()].map(([jobId, entry]) => [jobId, entry.applicationId]),
   )
+})
+const getApplicantJobOfferActivityTime = (record = {}) =>
+  Math.max(
+    Date.parse(String(record?.applicantRespondedAt || '').trim()) || 0,
+    Date.parse(String(record?.sentAt || '').trim()) || 0,
+    Date.parse(String(record?.updatedAt || '').trim()) || 0,
+    Date.parse(String(record?.createdAt || '').trim()) || 0,
+  )
+const mergedApplicantJobOffers = computed(() => {
+  const mergedRecords = new Map()
+
+  ;[
+    ...liveApplicantJobOffers.value,
+    ...liveApplicantApplications.value
+      .map((record) => buildJobOfferRecordFromApplication(record))
+      .filter(Boolean),
+  ].forEach((record) => {
+    const recordId = String(record?.id || record?.applicationId || '').trim()
+    if (!recordId) return
+
+    const currentRecord = mergedRecords.get(recordId)
+    if (!currentRecord || getApplicantJobOfferActivityTime(record) >= getApplicantJobOfferActivityTime(currentRecord)) {
+      mergedRecords.set(recordId, record)
+    }
+  })
+
+  return [...mergedRecords.values()]
+})
+const getApplicantContractActivityTime = (record = {}) =>
+  Math.max(
+    Date.parse(String(record?.businessSignedAt || '').trim()) || 0,
+    Date.parse(String(record?.applicantSignedAt || '').trim()) || 0,
+    Date.parse(String(record?.sentAt || '').trim()) || 0,
+    Date.parse(String(record?.updatedAt || '').trim()) || 0,
+    Date.parse(String(record?.createdAt || '').trim()) || 0,
+  )
+const latestApplicantJobOfferByApplication = computed(() => {
+  const lookup = new Map()
+
+  mergedApplicantJobOffers.value.forEach((record) => {
+    const applicationId = String(record?.applicationId || '').trim()
+    if (!applicationId) return
+
+    const existingRecord = lookup.get(applicationId)
+    if (!existingRecord || getApplicantJobOfferActivityTime(record) >= getApplicantJobOfferActivityTime(existingRecord)) {
+      lookup.set(applicationId, record)
+    }
+  })
+
+  return lookup
+})
+const getApplicantLinkedJobOffer = (record = {}) => {
+  const applicationId = String(record?.id || record?.applicationId || record?.application_id || '').trim()
+  if (!applicationId) return null
+
+  return latestApplicantJobOfferByApplication.value.get(applicationId)
+    || buildJobOfferRecordFromApplication(record)
+    || null
+}
+const latestApplicantContractByApplication = computed(() => {
+  const lookup = new Map()
+
+  liveApplicantContracts.value.forEach((record) => {
+    const applicationId = String(record?.applicationId || '').trim()
+    if (!applicationId) return
+
+    const existingRecord = lookup.get(applicationId)
+    if (!existingRecord || getApplicantContractActivityTime(record) >= getApplicantContractActivityTime(existingRecord)) {
+      lookup.set(applicationId, record)
+    }
+  })
+
+  return lookup
 })
 const sanitizeSelectedApplicantApplicationIds = (applicationIds = []) =>
   [...new Set((Array.isArray(applicationIds) ? applicationIds : [])
@@ -369,7 +461,7 @@ const openPersonalization = () => {
 
 const handleApplicantNotificationOpen = (notification) => {
   const targetSection = String(notification?.section || '').trim()
-  if (['applications', 'interviews', 'technical-assessment', 'find-jobs', 'overview', 'messages', 'profile', 'settings'].includes(targetSection)
+  if (['applications', 'job-offers', 'interviews', 'technical-assessment', 'find-jobs', 'overview', 'messages', 'profile', 'settings', 'contracts'].includes(targetSection)
     && canViewApplicantModule(targetSection)) {
     activeSection.value = targetSection
     return
@@ -383,6 +475,7 @@ const applicantSidebarItemsCatalog = [
   { id: 'messages', label: 'Messages', icon: 'bi bi-chat-dots' },
   { id: 'find-jobs', label: 'Find Jobs', icon: 'bi bi-search' },
   { id: 'applications', label: 'My Applications', icon: 'bi bi-file-earmark-text' },
+  { id: 'job-offers', label: 'Job Offers', icon: 'bi bi-send-check' },
   { id: 'technical-assessment', label: 'Technical Assessment', icon: 'bi bi-ui-checks-grid' },
   { id: 'interviews', label: 'Interviews', icon: 'bi bi-calendar-check' },
   { id: 'contracts', label: 'Contracts', icon: 'bi bi-file-earmark-check' },
@@ -1792,6 +1885,8 @@ const buildApplicantApplicationTimeline = (record) => {
   const discontinuedReason = getApplicationDiscontinuedReason(record)
   const linkedAssessment = latestApplicantAssessmentAssignmentByApplication.value.get(String(record?.id || '').trim()) || null
   const linkedTrainingAssignment = latestApplicantTrainingAssignmentByApplication.value.get(String(record?.id || '').trim()) || null
+  const linkedOffer = getApplicantLinkedJobOffer(record)
+  const linkedContract = latestApplicantContractByApplication.value.get(String(record?.id || '').trim()) || null
   const initialInterview = getApplicantInterviewRecordForApplication(record, 'initial')
   const finalInterview = getApplicantInterviewRecordForApplication(record, 'final')
   const hasAdvancedPastApplicationStage = isInterviewApplicationStatus(normalizedStatus)
@@ -1882,6 +1977,62 @@ const buildApplicantApplicationTimeline = (record) => {
     : isDiscontinued
       ? 'Training will not continue because this application was discontinued.'
       : 'Training has not started yet.'
+  const offerStatus = String(linkedOffer?.offerStatus || '').trim().toLowerCase()
+  const offerLabel = linkedOffer
+    ? offerStatus === 'accepted'
+      ? 'Offer Accepted'
+      : offerStatus === 'rejected'
+        ? 'Offer Declined'
+        : 'Job Offer Sent'
+    : 'Job Offer'
+  const offerTone = linkedOffer
+    ? offerStatus === 'accepted'
+      ? 'success'
+      : offerStatus === 'rejected'
+        ? 'danger'
+        : 'warning'
+    : isDiscontinued
+      ? 'muted'
+      : 'warning'
+  const offerMeta = linkedOffer
+    ? offerStatus === 'accepted'
+      ? `You accepted this offer on ${formatApplicantContractDate(linkedOffer?.applicantRespondedAt || linkedOffer?.updatedAt)}.`
+      : offerStatus === 'rejected'
+        ? `You declined this offer on ${formatApplicantContractDate(linkedOffer?.applicantRespondedAt || linkedOffer?.updatedAt)}.`
+        : `Offer sent by ${String(linkedOffer?.workspaceOwnerName || getApplicationCompanyLabel(record)).trim()}. Review it from the Job Offers page before ${linkedOffer?.responseDeadline ? formatApplicantContractDate(linkedOffer.responseDeadline) : 'the response deadline'}.`
+    : isDiscontinued
+      ? 'Job offer flow stopped because this application was discontinued.'
+      : 'Waiting for the business owner to issue a job offer.'
+  const contractStatus = String(linkedContract?.status || '').trim().toLowerCase()
+  const contractLabel = linkedContract
+    ? contractStatus === 'completed'
+      ? 'Contract Completed'
+      : contractStatus === 'applicant_signed'
+        ? 'Contract Returned to Business'
+        : 'Contract Sent'
+    : 'Contract Signing'
+  const contractTone = linkedContract
+    ? contractStatus === 'completed'
+      ? 'success'
+      : contractStatus === 'applicant_signed'
+        ? 'info'
+        : 'warning'
+    : isDiscontinued
+      ? 'muted'
+      : offerStatus === 'accepted'
+        ? 'warning'
+        : 'muted'
+  const contractMeta = linkedContract
+    ? contractStatus === 'completed'
+      ? `The contract was completed on ${formatApplicantContractDate(linkedContract?.businessSignedAt || linkedContract?.completedAt)}.`
+      : contractStatus === 'applicant_signed'
+        ? `You already signed this contract on ${formatApplicantContractDate(linkedContract?.applicantSignedAt)}. Waiting for the business countersign.`
+        : 'The business sent a contract for your review and signature.'
+    : isDiscontinued
+      ? 'Contract signing will not continue because this application was discontinued.'
+      : offerStatus === 'accepted'
+        ? 'Waiting for the business owner to send the employment contract.'
+        : 'Contract signing becomes available after the offer is accepted.'
 
   return [
     {
@@ -1933,6 +2084,18 @@ const buildApplicantApplicationTimeline = (record) => {
           : 'Final interview not scheduled yet.',
     },
     {
+      id: `job-offer-${String(record?.id || '').trim()}`,
+      label: offerLabel,
+      tone: offerTone,
+      meta: offerMeta,
+    },
+    {
+      id: `contract-signing-${String(record?.id || '').trim()}`,
+      label: contractLabel,
+      tone: contractTone,
+      meta: contractMeta,
+    },
+    {
       id: `training-${String(record?.id || '').trim()}`,
       label: trainingLabel,
       tone: isDiscontinued ? 'muted' : trainingTone,
@@ -1962,10 +2125,14 @@ const mapApplicantApplicationRecord = (record) => {
   const interviewStatusLabel = latestInterview ? formatApplicantInterviewStatusLabelFromRecord(latestInterview) : ''
   const interviewStatusTone = latestInterview ? getApplicantInterviewStatusToneFromRecord(latestInterview) : ''
   const compatibilityNotice = getApplicationCompatibilityNotice(record)
+  const linkedOffer = getApplicantLinkedJobOffer(record)
+  const linkedContract = latestApplicantContractByApplication.value.get(String(record?.id || '').trim()) || null
   const latestActivityValue = Math.max(
     getApplicationStatusTimestamp(record),
     getApplicantAssessmentTimestamp(latestApplicantAssessmentAssignmentByApplication.value.get(String(record?.id || '').trim()) || {}),
     getApplicantInterviewRecordActivityTime(latestInterview || {}),
+    getApplicantJobOfferActivityTime(linkedOffer || {}),
+    getApplicantContractActivityTime(linkedContract || {}),
   )
 
   return {
@@ -2118,6 +2285,13 @@ const formatApplicantContractDate = (value) => {
     year: 'numeric',
   }).format(parsedValue)
 }
+
+const applicantJobOfferRecords = computed(() =>
+  mergedApplicantJobOffers.value.map((record) => ({
+    ...record,
+    offerStatus: String(record?.offerStatus || 'sent').trim().toLowerCase() || 'sent',
+  })),
+)
 
 const applicantContractRecords = computed(() =>
   liveApplicantContracts.value.map((record) => ({
@@ -2399,6 +2573,51 @@ const applicantNotifications = computed(() => {
     })
     .filter(Boolean)
 
+  const offerItems = mergedApplicantJobOffers.value
+    .filter((record) =>
+      activeApplicantApplicationIdSet.value.has(String(record?.applicationId || record?.application_id || '').trim()))
+    .map((record) => {
+      const companyLabel = String(record?.workspaceOwnerName || record?.workspace_owner_name || 'Employer').trim() || 'Employer'
+      const jobTitle = String(record?.jobTitle || record?.job_title || 'application').trim() || 'application'
+      const createdAtValue = getApplicantJobOfferActivityTime(record)
+      const offerStatus = String(record?.offerStatus || record?.offer_status || 'sent').trim().toLowerCase() || 'sent'
+
+      if (offerStatus === 'accepted') {
+        return {
+          id: `job-offer-accepted-${record.id}`,
+          title: 'Job offer accepted',
+          copy: `You accepted the ${jobTitle} job offer from ${companyLabel}.`,
+          section: 'job-offers',
+          tone: 'success',
+          createdAtValue,
+          timeLabel: formatApplicantNotificationTime(createdAtValue),
+        }
+      }
+
+      if (offerStatus === 'rejected') {
+        return {
+          id: `job-offer-rejected-${record.id}`,
+          title: 'Job offer declined',
+          copy: `You declined the ${jobTitle} job offer from ${companyLabel}.`,
+          section: 'job-offers',
+          tone: 'danger',
+          createdAtValue,
+          timeLabel: formatApplicantNotificationTime(createdAtValue),
+        }
+      }
+
+      return {
+        id: `job-offer-sent-${record.id}`,
+        title: 'Job offer received',
+        copy: `Review the ${jobTitle} job offer from ${companyLabel} on your Job Offers page.`,
+        section: 'job-offers',
+        tone: 'success',
+        createdAtValue,
+        timeLabel: formatApplicantNotificationTime(createdAtValue),
+      }
+    })
+    .filter(Boolean)
+
   const assessmentItems = applicantTechnicalAssessmentRecords.value
     .map((record) => {
       const createdAtValue = record.assignedAtValue || Date.parse(String(record?.submittedAt || '').trim()) || 0
@@ -2444,7 +2663,7 @@ const applicantNotifications = computed(() => {
     })
     .filter(Boolean)
 
-  return [...accessUpdateItems, ...applicationItems, ...interviewItems, ...assessmentItems]
+  return [...accessUpdateItems, ...offerItems, ...applicationItems, ...interviewItems, ...assessmentItems]
     .sort((left, right) => (right?.createdAtValue || 0) - (left?.createdAtValue || 0))
     .slice(0, 8)
 })
@@ -2607,6 +2826,53 @@ const handleDeleteApplicantApplications = async (applicationIds = []) => {
   } finally {
     isApplicantApplicationDeleteSubmitting.value = false
   }
+}
+
+const updateApplicantJobOfferResponse = async (offerId, nextStatus) => {
+  const normalizedOfferId = String(offerId || '').trim()
+  const normalizedStatus = String(nextStatus || '').trim().toLowerCase()
+  if (!normalizedOfferId || !['accepted', 'rejected'].includes(normalizedStatus)) return
+  if (activeApplicantJobOfferActionId.value) return
+
+  const matchedOffer = applicantJobOfferRecords.value.find((record) => String(record?.id || '').trim() === normalizedOfferId) || null
+  if (!matchedOffer) {
+    notify('That job offer could not be found.', 'error')
+    return
+  }
+
+  try {
+    activeApplicantJobOfferActionId.value = normalizedOfferId
+    await saveJobOfferRecord({
+      ...matchedOffer,
+      id: normalizedOfferId,
+      offerStatus: normalizedStatus,
+      applicantId: String(authUser.value?.id || authUser.value?.uid || matchedOffer?.applicantId || '').trim(),
+      applicantEmail: String(authUser.value?.email || matchedOffer?.applicantEmail || '').trim().toLowerCase(),
+      applicantRespondedAt: new Date().toISOString(),
+      applicantResponseNote: normalizedStatus === 'accepted'
+        ? 'Accepted from the applicant Job Offers page.'
+        : 'Rejected from the applicant Job Offers page.',
+    })
+    notify(
+      normalizedStatus === 'accepted'
+        ? 'You confirmed the job offer. The business can now send your contract.'
+        : 'You declined the job offer. The business will see your response in real time.',
+      'success',
+      normalizedStatus === 'accepted' ? 'Offer confirmed' : 'Offer declined',
+    )
+  } catch (error) {
+    notify(error instanceof Error ? error.message : 'Unable to update this job offer right now.', 'error')
+  } finally {
+    activeApplicantJobOfferActionId.value = ''
+  }
+}
+
+const confirmApplicantJobOffer = async ({ offerId } = {}) => {
+  await updateApplicantJobOfferResponse(offerId, 'accepted')
+}
+
+const rejectApplicantJobOffer = async ({ offerId } = {}) => {
+  await updateApplicantJobOfferResponse(offerId, 'rejected')
 }
 
 const selectApplicantContract = async (contractId) => {
@@ -2998,6 +3264,7 @@ const startApplicantRealtimeSubscriptions = (user) => {
   stopApplicantInterviewSchedulesSubscription?.()
   stopApplicantAssessmentAssignmentsSubscription?.()
   stopApplicantTrainingAssignmentsSubscription?.()
+  stopApplicantJobOffersSubscription?.()
   stopApplicantContractsSubscription?.()
   jobsLoading.value = true
   void loadApplicantJobs()
@@ -3057,6 +3324,19 @@ const startApplicantRealtimeSubscriptions = (user) => {
     },
     () => {
       liveApplicantTrainingAssignments.value = []
+    },
+  )
+
+  stopApplicantJobOffersSubscription = subscribeToApplicantJobOffers(
+    {
+      applicantId: String(user?.id || user?.uid || '').trim(),
+      applicantEmail: String(user?.email || '').trim().toLowerCase(),
+    },
+    (records) => {
+      liveApplicantJobOffers.value = Array.isArray(records) ? records : []
+    },
+    () => {
+      liveApplicantJobOffers.value = []
     },
   )
 
@@ -3475,6 +3755,7 @@ onBeforeUnmount(() => {
   stopApplicantInterviewSchedulesSubscription?.()
   stopApplicantAssessmentAssignmentsSubscription?.()
   stopApplicantTrainingAssignmentsSubscription?.()
+  stopApplicantJobOffersSubscription?.()
   stopApplicantContractsSubscription?.()
   stopApplicantJobDocumentStatesSubscription?.()
 })
@@ -3875,6 +4156,14 @@ onBeforeUnmount(() => {
             :is-deleting-applications="isApplicantApplicationDeleteSubmitting"
             @update:selected-application-ids="selectedApplicantApplicationIds = $event"
             @delete-selected-applications="handleDeleteApplicantApplications"
+          />
+
+          <ApplicantJobOffers
+            v-else-if="activeSection === 'job-offers'"
+            :offers="applicantJobOfferRecords"
+            :active-offer-action-id="activeApplicantJobOfferActionId"
+            @confirm-offer="confirmApplicantJobOffer"
+            @reject-offer="rejectApplicantJobOffer"
           />
 
           <ApplicantContracts

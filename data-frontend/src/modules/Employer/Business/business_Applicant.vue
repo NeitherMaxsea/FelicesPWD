@@ -9,6 +9,7 @@ const props = defineProps([
   'filteredApplicantManagementRows',
   'openApplicantManagementDecision',
   'requestApproveApplicantManagementApplication',
+  'openIssueOfferModal',
 ])
 const {
   businessApplicantHighlights,
@@ -19,9 +20,10 @@ const {
   filteredApplicantManagementRows,
   openApplicantManagementDecision,
   requestApproveApplicantManagementApplication,
+  openIssueOfferModal,
 } = toRefs(props)
 
-const isApplicantRowClickable = (applicant) => !Boolean(applicant?.isFinalStatus)
+const isApplicantRowClickable = (applicant) => Boolean(applicant?.id)
 
 const openApplicantRowDetails = (applicant) => {
   if (!isApplicantRowClickable(applicant)) return
@@ -114,6 +116,7 @@ const handleApplicantRowKeydown = (event, applicant) => {
                         <th>Applicant</th>
                         <th>Applied Role</th>
                         <th>Status</th>
+                        <th>Offer</th>
                         <th>Applied Date</th>
                         <th class="business-applicants__table-actions-head">Actions</th>
                       </tr>
@@ -164,6 +167,17 @@ const handleApplicantRowKeydown = (event, applicant) => {
                             {{ applicant.statusLabel }}
                           </span>
                         </td>
+                        <td>
+                          <div class="business-applicants__offer-copy">
+                            <span
+                              class="business-applicants__offer-pill"
+                              :class="`is-${applicant.offerTone}`"
+                            >
+                              {{ applicant.offerStatusLabel }}
+                            </span>
+                            <small>{{ applicant.offerStatusMeta }}</small>
+                          </div>
+                        </td>
                         <td>{{ applicant.date }}</td>
                         <td class="business-applicants__table-actions-cell">
                           <div class="business-applicants__row-actions">
@@ -175,6 +189,16 @@ const handleApplicantRowKeydown = (event, applicant) => {
                               @click.stop="openApplicantManagementDecision(applicant.id, 'view')"
                             >
                               <i class="bi bi-eye" aria-hidden="true" />
+                            </button>
+                            <button
+                              v-if="applicant.canIssueOffer"
+                              type="button"
+                              class="business-applicants__row-action business-applicants__row-action--offer"
+                              title="Issue Offer"
+                              aria-label="Issue Offer"
+                              @click.stop="openIssueOfferModal(applicant.id)"
+                            >
+                              <i class="bi bi-send-check" aria-hidden="true" />
                             </button>
                             <button
                               v-if="!applicant.isFinalStatus"
@@ -214,7 +238,7 @@ const handleApplicantRowKeydown = (event, applicant) => {
 
                     <tbody v-else>
                       <tr>
-                        <td colspan="6">
+                        <td colspan="7">
                           <div class="business-user-overview__empty">
                             No applicants match the current filter.
                           </div>
@@ -226,3 +250,56 @@ const handleApplicantRowKeydown = (event, applicant) => {
               </article>
             </section>
 </template>
+
+<style scoped>
+.business-applicants__offer-copy {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.business-applicants__offer-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: fit-content;
+  padding: 0.34rem 0.68rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.business-applicants__offer-pill.is-success {
+  background: rgba(34, 197, 94, 0.12);
+  color: #166534;
+}
+
+.business-applicants__offer-pill.is-warning {
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+}
+
+.business-applicants__offer-pill.is-danger {
+  background: rgba(239, 68, 68, 0.12);
+  color: #b91c1c;
+}
+
+.business-applicants__offer-pill.is-muted {
+  background: rgba(148, 163, 184, 0.14);
+  color: #475569;
+}
+
+.business-applicants__offer-copy small {
+  color: #6b7f75;
+  line-height: 1.4;
+}
+
+.business-applicants__row-action--offer {
+  color: #0f766e;
+  background: rgba(20, 184, 166, 0.12);
+}
+
+.business-applicants__row-action--offer:hover {
+  color: #ffffff;
+  background: linear-gradient(135deg, #0f766e, #14b8a6);
+}
+</style>

@@ -160,6 +160,63 @@ service cloud.firestore {
       return signedIn() && request.resource.data.workspace_owner_id == request.auth.uid;
     }
 
+    function isJobOfferApplicant() {
+      return signedIn()
+        && (
+          resource.data.applicant_id == request.auth.uid
+          || (
+            request.auth.token.email != null
+            && resource.data.applicant_email == request.auth.token.email
+          )
+        );
+    }
+
+    function isJobOfferWorkspaceOwner() {
+      return signedIn() && resource.data.workspace_owner_id == request.auth.uid;
+    }
+
+    function isJobOfferWorkspaceOwnerCreate() {
+      return signedIn() && request.resource.data.workspace_owner_id == request.auth.uid;
+    }
+
+    function hasImmutableJobOfferIdentity() {
+      return request.resource.data.workspace_owner_id == resource.data.workspace_owner_id
+        && request.resource.data.application_id == resource.data.application_id
+        && request.resource.data.applicant_id == resource.data.applicant_id
+        && request.resource.data.applicant_email == resource.data.applicant_email
+        && request.resource.data.job_id == resource.data.job_id;
+    }
+
+    function hasImmutableJobOfferPayloadForApplicant() {
+      return request.resource.data.workspace_owner_name == resource.data.workspace_owner_name
+        && request.resource.data.workspace_owner_email == resource.data.workspace_owner_email
+        && request.resource.data.applicant_name == resource.data.applicant_name
+        && request.resource.data.applicant_avatar == resource.data.applicant_avatar
+        && request.resource.data.job_title == resource.data.job_title
+        && request.resource.data.interview_type == resource.data.interview_type
+        && request.resource.data.offer_title == resource.data.offer_title
+        && request.resource.data.offer_letter == resource.data.offer_letter
+        && request.resource.data.compensation == resource.data.compensation
+        && request.resource.data.start_date == resource.data.start_date
+        && request.resource.data.response_deadline == resource.data.response_deadline
+        && request.resource.data.sent_at == resource.data.sent_at
+        && (
+          request.resource.data.created_at == resource.data.created_at
+          || resource.data.created_at == null
+          || resource.data.created_at == ''
+        );
+    }
+
+    function isJobOfferApplicantUpdate() {
+      return isJobOfferApplicant()
+        && hasImmutableJobOfferIdentity()
+        && hasImmutableJobOfferPayloadForApplicant()
+        && (
+          request.resource.data.offer_status == 'accepted'
+          || request.resource.data.offer_status == 'rejected'
+        );
+    }
+
     function isContractApplicant() {
       return signedIn()
         && (
@@ -518,6 +575,19 @@ service cloud.firestore {
         || isInterviewApplicantUpdate();
       allow delete: if isAdmin()
         || isInterviewWorkspaceOwner();
+    }
+
+    match /job_offers/{offerId} {
+      allow get, list: if isAdmin()
+        || isJobOfferWorkspaceOwner()
+        || isJobOfferApplicant();
+      allow create: if isAdmin()
+        || isJobOfferWorkspaceOwnerCreate();
+      allow update: if isAdmin()
+        || isJobOfferWorkspaceOwner()
+        || isJobOfferApplicantUpdate();
+      allow delete: if isAdmin()
+        || isJobOfferWorkspaceOwner();
     }
 
     match /contract_signing/{contractId} {

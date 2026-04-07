@@ -39,6 +39,7 @@ const DELETED_USER_HISTORY_COLLECTION = 'deleted_user_history'
 const REGISTRATION_OTP_COLLECTION = 'employer_registration'
 const JOBS_COLLECTION = 'jobs'
 const APPLY_JOBS_COLLECTION = 'apply_jobs'
+const JOB_OFFERS_COLLECTION = 'job_offers'
 const CONTRACT_SIGNING_COLLECTION = 'contract_signing'
 const ACTIVITY_LOGS_COLLECTION = 'activity_logs'
 const BUSINESS_INTERVIEW_SCHEDULES_COLLECTION = 'business_interview_schedules'
@@ -471,6 +472,10 @@ const canManageBusinessWorkspaceModule = (workspaceAccess = {}, moduleId = '', r
   return hasBusinessWorkspaceModuleAccess(workspaceAccess?.requesterProfile, moduleId, requireEdit)
 }
 
+const canManageBusinessIssueOfferModule = (workspaceAccess = {}) =>
+  canManageBusinessWorkspaceModule(workspaceAccess, 'issue-offer', true)
+  || canManageBusinessWorkspaceModule(workspaceAccess, 'applicant-management', true)
+
 const resolveProfileDisplayName = (profile = {}) =>
   text(profile?.name)
   || text(profile?.company_name || profile?.companyName)
@@ -828,6 +833,207 @@ const normalizeJobApprovalAction = (value) => {
   return normalizedAction === 'approve' ? 'approve' : ''
 }
 
+const normalizeManagedJobOfferStatus = (value) => {
+  const normalizedStatus = text(value).toLowerCase()
+  if (normalizedStatus === 'accepted') return 'accepted'
+  if (normalizedStatus === 'rejected') return 'rejected'
+  return 'sent'
+}
+
+const normalizeCallableJobOfferRecord = ({
+  offerId = '',
+  rawData = {},
+  workspaceAccess = {},
+  applicationData = {},
+  existingData = {},
+} = {}) => {
+  const timestamp = nowIso()
+  const workspaceOwnerId = text(
+    rawData?.workspaceOwnerId
+    || rawData?.workspace_owner_id
+    || existingData?.workspace_owner_id
+    || applicationData?.workspace_owner_id
+    || workspaceAccess?.workspaceOwnerId,
+  )
+  const workspaceOwnerName = text(
+    rawData?.workspaceOwnerName
+    || rawData?.workspace_owner_name
+    || existingData?.workspace_owner_name
+    || applicationData?.workspace_owner_name
+    || workspaceAccess?.requesterProfile?.company_name
+    || workspaceAccess?.requesterProfile?.name,
+  )
+  const workspaceOwnerEmail = normalizeEmail(
+    rawData?.workspaceOwnerEmail
+    || rawData?.workspace_owner_email
+    || existingData?.workspace_owner_email
+    || applicationData?.workspace_owner_email
+    || workspaceAccess?.requesterProfile?.email,
+  )
+  const applicationId = text(
+    rawData?.applicationId
+    || rawData?.application_id
+    || existingData?.application_id
+    || applicationData?.id,
+  )
+  const applicantId = text(
+    rawData?.applicantId
+    || rawData?.applicant_id
+    || existingData?.applicant_id
+    || applicationData?.applicant_id
+    || applicationData?.applicantId,
+  )
+  const applicantName = text(
+    rawData?.applicantName
+    || rawData?.applicant_name
+    || existingData?.applicant_name
+    || applicationData?.applicant_name
+    || applicationData?.applicantName,
+  )
+  const applicantEmail = normalizeEmail(
+    rawData?.applicantEmail
+    || rawData?.applicant_email
+    || existingData?.applicant_email
+    || applicationData?.applicant_email
+    || applicationData?.applicantEmail,
+  )
+  const applicantAvatar = text(
+    rawData?.applicantAvatar
+    || rawData?.applicant_avatar
+    || existingData?.applicant_avatar
+    || applicationData?.applicant_avatar
+    || applicationData?.applicantAvatar,
+  )
+  const jobId = text(
+    rawData?.jobId
+    || rawData?.job_id
+    || existingData?.job_id
+    || applicationData?.job_id
+    || applicationData?.jobId,
+  )
+  const jobTitle = text(
+    rawData?.jobTitle
+    || rawData?.job_title
+    || existingData?.job_title
+    || applicationData?.job_title
+    || applicationData?.jobTitle,
+  )
+  const interviewType = text(
+    rawData?.interviewType
+    || rawData?.interview_type
+    || existingData?.interview_type
+    || 'initial',
+  ) || 'initial'
+  const offerTitle = text(
+    rawData?.offerTitle
+    || rawData?.offer_title
+    || existingData?.offer_title
+    || (jobTitle ? `${jobTitle} Job Offer` : 'Job Offer'),
+  ) || 'Job Offer'
+  const offerLetter = text(
+    rawData?.offerLetter
+    || rawData?.offer_letter
+    || existingData?.offer_letter,
+  )
+  const compensation = text(
+    rawData?.compensation
+    || rawData?.salary
+    || rawData?.salary_range
+    || existingData?.compensation
+    || applicationData?.salary_range
+    || applicationData?.salaryRange,
+  )
+  const startDate = text(
+    rawData?.startDate
+    || rawData?.start_date
+    || existingData?.start_date,
+  )
+  const responseDeadline = text(
+    rawData?.responseDeadline
+    || rawData?.response_deadline
+    || existingData?.response_deadline,
+  )
+  const offerStatus = normalizeManagedJobOfferStatus(
+    rawData?.offerStatus
+    || rawData?.offer_status
+    || existingData?.offer_status
+    || 'sent',
+  )
+  const applicantResponseNote = text(
+    rawData?.applicantResponseNote
+    || rawData?.applicant_response_note
+    || existingData?.applicant_response_note,
+  )
+  const applicantRespondedAt = text(
+    rawData?.applicantRespondedAt
+    || rawData?.applicant_responded_at
+    || existingData?.applicant_responded_at,
+  )
+  const sentAt = text(
+    rawData?.sentAt
+    || rawData?.sent_at
+    || existingData?.sent_at
+    || timestamp,
+  )
+  const createdAt = text(
+    existingData?.created_at
+    || rawData?.createdAt
+    || rawData?.created_at
+    || timestamp,
+  )
+
+  if (!applicationId || !workspaceOwnerId || !applicantId || !jobId) {
+    throw new HttpsError(
+      'invalid-argument',
+      'Missing application, business, applicant, or job details for this job offer.',
+    )
+  }
+
+  return stripUndefined({
+    id: text(offerId || applicationId),
+    application_id: applicationId,
+    workspace_owner_id: workspaceOwnerId,
+    workspace_owner_name: workspaceOwnerName,
+    workspace_owner_email: workspaceOwnerEmail,
+    applicant_id: applicantId,
+    applicant_name: applicantName,
+    applicant_email: applicantEmail,
+    applicant_avatar: applicantAvatar,
+    job_id: jobId,
+    job_title: jobTitle,
+    interview_type: interviewType,
+    offer_title: offerTitle,
+    offer_letter: offerLetter,
+    compensation,
+    start_date: startDate,
+    response_deadline: responseDeadline,
+    offer_status: offerStatus,
+    applicant_response_note: applicantResponseNote,
+    applicant_responded_at: applicantRespondedAt,
+    sent_at: sentAt,
+    created_at: createdAt,
+    created_at_server: existingData?.created_at ? undefined : admin.firestore.FieldValue.serverTimestamp(),
+    updated_at: timestamp,
+    updated_at_server: admin.firestore.FieldValue.serverTimestamp(),
+  })
+}
+
+const buildManagedJobOfferApplicationMirror = (offerRecord = {}) => stripUndefined({
+  job_offer_id: text(offerRecord?.id),
+  job_offer_status: text(offerRecord?.offer_status),
+  job_offer_title: text(offerRecord?.offer_title),
+  job_offer_letter: text(offerRecord?.offer_letter),
+  job_offer_compensation: text(offerRecord?.compensation),
+  job_offer_start_date: text(offerRecord?.start_date),
+  job_offer_response_deadline: text(offerRecord?.response_deadline),
+  job_offer_interview_type: text(offerRecord?.interview_type || 'initial') || 'initial',
+  job_offer_sent_at: text(offerRecord?.sent_at),
+  job_offer_created_at: text(offerRecord?.created_at),
+  job_offer_updated_at: text(offerRecord?.updated_at),
+  job_offer_applicant_responded_at: text(offerRecord?.applicant_responded_at),
+  job_offer_applicant_response_note: text(offerRecord?.applicant_response_note),
+})
+
 const canRequesterApprovePendingJob = ({ workspaceAccess = {}, existingJob = {} } = {}) => {
   if (workspaceAccess?.isAdmin) return true
   if (workspaceAccess?.isWorkspaceOwner) return false
@@ -951,6 +1157,85 @@ const deleteBusinessJobPostHandler = async (rawData, request) => {
   return {
     deleted: true,
     jobId,
+  }
+}
+
+const saveBusinessJobOfferHandler = async (rawData, request) => {
+  const workspaceAccess = await assertBusinessWorkspaceAccess(request, rawData)
+
+  if (!canManageBusinessIssueOfferModule(workspaceAccess)) {
+    throw new HttpsError('permission-denied', 'Your account is not allowed to send this job offer.')
+  }
+
+  const applicationId = text(rawData?.applicationId || rawData?.application_id || rawData?.id)
+  if (!applicationId) {
+    throw new HttpsError('invalid-argument', 'Select an applicant application before sending a job offer.')
+  }
+
+  const applicationDocRef = db.collection(APPLY_JOBS_COLLECTION).doc(applicationId)
+  const applicationSnapshot = await applicationDocRef.get()
+  if (!applicationSnapshot.exists) {
+    throw new HttpsError('not-found', 'That applicant application could not be found anymore.')
+  }
+
+  const applicationData = {
+    id: applicationSnapshot.id,
+    ...(applicationSnapshot.data() || {}),
+  }
+  const applicationWorkspaceOwnerId = text(
+    applicationData.workspace_owner_id
+    || applicationData.workspaceOwnerId,
+  )
+
+  if (applicationWorkspaceOwnerId && applicationWorkspaceOwnerId !== text(workspaceAccess.workspaceOwnerId)) {
+    throw new HttpsError('permission-denied', 'You do not have access to send offers for this business workspace.')
+  }
+
+  const offerId = text(rawData?.id || rawData?.offerId || rawData?.offer_id || applicationId)
+  const offerDocRef = db.collection(JOB_OFFERS_COLLECTION).doc(offerId)
+  const existingOfferSnapshot = await offerDocRef.get()
+  const existingOfferData = existingOfferSnapshot.exists ? (existingOfferSnapshot.data() || {}) : {}
+  const existingWorkspaceOwnerId = text(existingOfferData.workspace_owner_id)
+
+  if (existingWorkspaceOwnerId && existingWorkspaceOwnerId !== text(workspaceAccess.workspaceOwnerId)) {
+    throw new HttpsError('permission-denied', 'This job offer belongs to a different business workspace.')
+  }
+
+  const offerRecord = normalizeCallableJobOfferRecord({
+    offerId,
+    rawData,
+    workspaceAccess,
+    applicationData,
+    existingData: existingOfferData,
+  })
+
+  await offerDocRef.set(offerRecord, { merge: true })
+  await applicationDocRef.set(stripUndefined({
+    ...buildManagedJobOfferApplicationMirror(offerRecord),
+    updated_at: nowIso(),
+    updated_at_server: admin.firestore.FieldValue.serverTimestamp(),
+  }), { merge: true })
+
+  await recordSystemActivity({
+    requesterUid: workspaceAccess.requesterUid,
+    requesterProfile: workspaceAccess.requesterProfile,
+    action: 'business.offer.save',
+    actionLabel: existingOfferSnapshot.exists ? 'Job offer updated' : 'Job offer sent',
+    description: `${existingOfferSnapshot.exists ? 'Updated' : 'Sent'} a job offer for ${offerRecord.applicant_name || 'an applicant'}.`,
+    targetType: 'job_offer',
+    targetId: offerId,
+    targetName: offerRecord.offer_title,
+    targetEmail: offerRecord.applicant_email,
+    metadata: {
+      application_id: offerRecord.application_id,
+      workspace_owner_id: offerRecord.workspace_owner_id,
+      job_id: offerRecord.job_id,
+      offer_status: offerRecord.offer_status,
+    },
+  })
+
+  return {
+    offer: offerRecord,
   }
 }
 
@@ -2711,6 +2996,9 @@ exports.updateBusinessJobPost = onCall(async (request) =>
 
 exports.deleteBusinessJobPost = onCall(async (request) =>
   deleteBusinessJobPostHandler(request.data, request))
+
+exports.saveBusinessJobOffer = onCall(async (request) =>
+  saveBusinessJobOfferHandler(request.data, request))
 
 exports.createBusinessWorkspaceUser = onCall(async (request) =>
   createBusinessWorkspaceUserHandler(request.data, request))

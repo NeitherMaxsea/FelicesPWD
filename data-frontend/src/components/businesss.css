@@ -248,6 +248,27 @@
   color: #678073;
 }
 
+.business-sidebar__workspace-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.38rem;
+  padding: 0.3rem 0.24rem 0.42rem;
+}
+
+.business-sidebar__summary-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.34rem;
+  padding: 0.34rem 0.56rem;
+  border: 1px solid rgba(213, 223, 216, 0.95);
+  border-radius: 999px;
+  background: #f8fbf8;
+  color: #547264;
+  font-size: 0.63rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
 .business-sidebar__nav,
 .business-sidebar__secondary-links {
   display: grid;
@@ -318,8 +339,55 @@
   min-width: 0;
 }
 
+.business-sidebar__link-copy {
+  min-width: 0;
+  display: grid;
+  gap: 0.06rem;
+}
+
+.business-sidebar__link-copy > span {
+  color: inherit;
+  line-height: 1.15;
+}
+
+.business-sidebar__link-copy small {
+  color: #7b9084;
+  font-size: 0.61rem;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.business-sidebar__link-copy--submenu small {
+  font-size: 0.6rem;
+}
+
 .business-sidebar__link--group {
   font-weight: 700;
+}
+
+.business-sidebar__link-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  flex-shrink: 0;
+}
+
+.business-sidebar__count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.85rem;
+  padding: 0.18rem 0.42rem;
+  border-radius: 999px;
+  background: rgba(230, 237, 232, 0.92);
+  color: #4d6b5d;
+  font-size: 0.58rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
 }
 
 .business-sidebar__chevron {
@@ -405,6 +473,22 @@
   color: #184d2f;
 }
 
+.business-sidebar__state-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2.2rem;
+  padding: 0.18rem 0.44rem;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #1d7a46 0%, #239b57 100%);
+  color: #ffffff;
+  font-size: 0.56rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
 .business-sidebar__spacer {
   flex: 1 1 auto;
   min-height: 0.75rem;
@@ -470,6 +554,21 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.business-sidebar__profile-badge {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.22rem 0.5rem;
+  border-radius: 999px;
+  background: #f3f7f4;
+  color: #547264;
+  font-size: 0.56rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
 }
 
 .business-submenu-collapse-enter-active,

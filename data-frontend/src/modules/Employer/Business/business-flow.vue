@@ -2,12 +2,14 @@
 // Taglish guide: Ito ang main container ng buong business workspace kaya halo-halo rito ang dashboard, hiring, training, at payment flow.
 // Hinati ko ang comments sa section para mas madaling sundan kahit isang file lang nakaipon ang maraming logic.
 
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, defineComponent, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { httpsCallable } from 'firebase/functions'
 import { useRoute, useRouter } from 'vue-router'
 import BModals from '@/modules/Employer/Business/modals.vue'
 import BNavbar from '@/modules/Employer/Business/business_Navbar.vue'
 import BSidebar from '@/modules/Employer/Business/business_Sidebar.vue'
+import BusinessContractSigningPage from '@/modules/Employer/Business/business_ContractSigning.vue'
+import BusinessIssueOffer from '@/modules/Employer/Business/business_issue_offer.vue'
 import pwdLogo from '@/assets/logo-pwd.png'
 import gcashPaymentLogo from '@/assets/gcash-payment.png'
 import masterCardLogo from '@/assets/master-card.png'
@@ -43,6 +45,11 @@ import {
   subscribeToBusinessPaymentHistory,
 } from '@/lib/business_payment_history'
 import {
+  saveBusinessContractRecord,
+  signBusinessContractRecord,
+  subscribeToBusinessContracts,
+} from '@/lib/contract_signing'
+import {
   createBusinessJobPost,
   deleteBusinessJobPost,
   subscribeToWorkspaceJobs,
@@ -50,6 +57,12 @@ import {
 } from '@/lib/jobs'
 import { subscribeToBusinessJobApplications, updateApplicantJobApplicationStatus } from '@/lib/apply_jobs'
 import { saveBusinessInterviewSchedule, subscribeToBusinessInterviewSchedules } from '@/lib/business_interviews'
+import {
+  buildJobOfferRecordFromApplication,
+  normalizeJobOfferRecord,
+  saveBusinessJobOfferRecord,
+  subscribeToBusinessJobOffers,
+} from '@/lib/job_offers'
 import { mediaUrl } from '@/lib/media'
 import {
   deleteBusinessAssessmentTemplateRecord,
@@ -74,17 +87,80 @@ import {
 import { resolveApprovedEmployerSession } from '@/lib/security-auth'
 import 'flag-icons/css/flag-icons.min.css'
 
-const BDashboard = defineAsyncComponent(() => import('@/modules/Employer/Business/business_Dashboard.vue'))
-const BRecruitment = defineAsyncComponent(() => import('@/modules/Employer/Business/business_Recruitment.vue'))
-const BApplicant = defineAsyncComponent(() => import('@/modules/Employer/Business/business_Applicant.vue'))
-const BTeamMember = defineAsyncComponent(() => import('@/modules/Employer/Business/business_TeamMember.vue'))
-const BPermissionrules = defineAsyncComponent(() => import('@/modules/Employer/Business/business_Permissionrules.vue'))
-const BAssesment = defineAsyncComponent(() => import('@/modules/Employer/Business/business_Assesment.vue'))
-const BInterview = defineAsyncComponent(() => import('@/modules/Employer/Business/business_Interview.vue'))
-const BTraining = defineAsyncComponent(() => import('@/modules/Employer/Business/business_Training.vue'))
-const BSubscription = defineAsyncComponent(() => import('@/modules/Employer/Business/business_Subscription.vue'))
-const BPayment = defineAsyncComponent(() => import('@/modules/Employer/Business/business_Payment.vue'))
-const BPaymentHistory = defineAsyncComponent(() => import('@/modules/Employer/Business/business_PaymentHistory.vue'))
+const BusinessSectionLoadingState = defineComponent({
+  name: 'BusinessSectionLoadingState',
+  setup() {
+    return () => h('section', {
+      class: 'business-route-state business-route-state--section',
+      role: 'status',
+      'aria-live': 'polite',
+    }, [
+      h('div', { class: 'business-route-state__card business-route-state__card--compact' }, [
+        h('span', { class: 'business-route-state__spinner', 'aria-hidden': 'true' }),
+        h('strong', null, 'Loading business workspace...'),
+        h('p', null, 'Preparing this section for your account.'),
+      ]),
+    ])
+  },
+})
+
+const BusinessSectionErrorState = defineComponent({
+  name: 'BusinessSectionErrorState',
+  props: {
+    error: {
+      type: [Object, String],
+      default: null,
+    },
+  },
+  setup(props) {
+    return () => h('section', {
+      class: 'business-route-state business-route-state--section',
+      role: 'alert',
+      'aria-live': 'assertive',
+    }, [
+      h('div', { class: 'business-route-state__card business-route-state__card--compact business-route-state__card--error' }, [
+        h('div', { class: 'business-route-state__icon', 'aria-hidden': 'true' }, [
+          h('i', { class: 'bi bi-exclamation-octagon-fill' }),
+        ]),
+        h('strong', null, 'This business section could not be opened.'),
+        h('p', null, String(props.error?.message || props.error || 'Please refresh the page and try again.')),
+      ]),
+    ])
+  },
+})
+
+const createBusinessSectionAsyncComponent = (loader) =>
+  defineAsyncComponent({
+    loader,
+    delay: 140,
+    timeout: 15000,
+    loadingComponent: BusinessSectionLoadingState,
+    errorComponent: BusinessSectionErrorState,
+    onError(error, retry, fail, attempts) {
+      if (attempts <= 1) {
+        retry()
+        return
+      }
+
+      fail(error)
+    },
+  })
+
+const BDashboard = createBusinessSectionAsyncComponent(() => import('@/modules/Employer/Business/business_Dashboard.vue'))
+const BRecruitment = createBusinessSectionAsyncComponent(() => import('@/modules/Employer/Business/business_Recruitment.vue'))
+const BApplicant = createBusinessSectionAsyncComponent(() => import('@/modules/Employer/Business/business_Applicant.vue'))
+const BIssueOffer = createBusinessSectionAsyncComponent(() => import('@/modules/Employer/Business/business_IssueOffer.vue'))
+const BContractSigning = BusinessContractSigningPage
+const BTeamMember = createBusinessSectionAsyncComponent(() => import('@/modules/Employer/Business/business_TeamMember.vue'))
+const BPermissionrules = createBusinessSectionAsyncComponent(() => import('@/modules/Employer/Business/business_Permissionrules.vue'))
+const BJobPostApproval = createBusinessSectionAsyncComponent(() => import('@/modules/Employer/Business/business_JobPostApproval.vue'))
+const BAssesment = createBusinessSectionAsyncComponent(() => import('@/modules/Employer/Business/business_Assesment.vue'))
+const BInterview = createBusinessSectionAsyncComponent(() => import('@/modules/Employer/Business/business_Interview.vue'))
+const BTraining = createBusinessSectionAsyncComponent(() => import('@/modules/Employer/Business/business_Training.vue'))
+const BProfile = createBusinessSectionAsyncComponent(() => import('@/modules/Employer/Business/business_Profile.vue'))
+const BSubscription = createBusinessSectionAsyncComponent(() => import('@/modules/Employer/Business/business_Subscription.vue'))
+const BPayment = createBusinessSectionAsyncComponent(() => import('@/modules/Employer/Business/business_Payment.vue'))
+const BPaymentHistory = createBusinessSectionAsyncComponent(() => import('@/modules/Employer/Business/business_PaymentHistory.vue'))
 
 // Core workspace session, persisted local storage keys, at top-level UI state nagsisimula rito.
 const route = useRoute()
@@ -126,19 +202,60 @@ const PHONE_COUNTRIES = [
   { code: 'US', dial: '+1', name: 'United States' },
   { code: 'VN', dial: '+84', name: 'Vietnam' },
 ]
-const resolveInitialBusinessAuthUser = () => {
-  const storedUser = getStoredAuthUser()
-  if (!storedUser) return null
+const BUSINESS_WORKSPACE_ACCESS_TIMEOUT_MS = 8000
+const BUSINESS_WORKSPACE_ACCESS_TIMEOUT_MESSAGE = 'Business session verification is taking too long.'
 
-  const normalizedRole = String(storedUser?.role || '').trim().toLowerCase()
+const isBusinessWorkspaceUser = (user = null) => {
+  const normalizedRole = String(user?.role || '').trim().toLowerCase()
   const employerType = normalizeEmployerOrganizationType(
-    storedUser?.company_organization_type || storedUser?.companyOrganizationType,
+    user?.company_organization_type || user?.companyOrganizationType,
   )
 
-  return normalizedRole === 'employer' && employerType === 'business' ? storedUser : null
+  return normalizedRole === 'employer' && employerType === 'business'
 }
+
+const resolveStoredBusinessAuthUser = () => {
+  const storedUser = getStoredAuthUser()
+  return isBusinessWorkspaceUser(storedUser) ? storedUser : null
+}
+
+const resolveBusinessWorkspaceFallbackUser = () =>
+  isBusinessWorkspaceUser(authUser.value) ? authUser.value : resolveStoredBusinessAuthUser()
+
+const withBusinessWorkspaceAccessTimeout = async (
+  promise,
+  timeoutMs = BUSINESS_WORKSPACE_ACCESS_TIMEOUT_MS,
+  message = BUSINESS_WORKSPACE_ACCESS_TIMEOUT_MESSAGE,
+) => {
+  const targetPromise = Promise.resolve(promise)
+  const timerHost = typeof window !== 'undefined' && typeof window.setTimeout === 'function'
+    ? window
+    : globalThis
+
+  if (!timerHost || typeof timerHost.setTimeout !== 'function' || typeof timerHost.clearTimeout !== 'function') {
+    return await targetPromise
+  }
+
+  return await Promise.race([
+    targetPromise,
+    new Promise((_, reject) => {
+      const timeoutId = timerHost.setTimeout(() => {
+        reject(new Error(message))
+      }, timeoutMs)
+
+      targetPromise.finally(() => {
+        timerHost.clearTimeout(timeoutId)
+      })
+    }),
+  ])
+}
+
+const resolveInitialBusinessAuthUser = () => resolveStoredBusinessAuthUser()
 const authUser = ref(resolveInitialBusinessAuthUser())
+const isBusinessWorkspaceBooting = ref(true)
+const businessWorkspaceBootError = ref('')
 const businessRealtimeNow = ref(Date.now())
+const businessContentRef = ref(null)
 const isSavingPermissionRoles = ref(false)
 const isWorkspaceUserDirectoryLoading = ref(false)
 const workspaceUserDirectorySyncMessage = ref('')
@@ -228,6 +345,8 @@ let stopAuthUserProfileSync = () => {}
 let stopWorkspaceUserDirectorySync = () => {}
 let stopBusinessMemberEmployerSync = () => {}
 let stopBusinessJobApplicationsSync = () => {}
+let stopBusinessJobOfferSync = () => {}
+let stopBusinessContractSync = () => {}
 let stopBusinessPaymentHistorySync = () => {}
 let stopApplicantAssessmentScoreSync = () => {}
 let stopBusinessInterviewSchedulesSync = () => {}
@@ -238,11 +357,14 @@ let stopTrainingAssignmentSync = () => {}
 let stopAdminApplicantSync = () => {}
 let lastSubscriptionHistoryBackfillKey = ''
 let businessAccessRealtimeTimerId = null
+let isBusinessWorkspaceListenersBound = false
 
 const premiumNavigationItems = [
   { id: 'job-posting', label: 'Job Posting', icon: 'bi bi-megaphone-fill' },
   { id: 'job-post-approval', label: 'Job Post Approval', icon: 'bi bi-patch-check-fill' },
   { id: 'applicant-management', label: 'Applicant Management', icon: 'bi bi-people-fill' },
+  { id: 'issue-offer', label: 'Issue Offer', icon: 'bi bi-envelope-paper-fill' },
+  { id: 'contract-signing', label: 'Contract Signing', icon: 'bi bi-pen-fill' },
   { id: 'assessment-management', label: 'Assessment Management', icon: 'bi bi-ui-checks-grid' },
   { id: 'applicant-score', label: 'Applicant Score', icon: 'bi bi-bar-chart-fill' },
   { id: 'interview-scheduling', label: 'Interview Scheduling', icon: 'bi bi-calendar-event-fill' },
@@ -386,8 +508,9 @@ const openBusinessNotification = (notificationId) => {
     businessNavbarNotifications.value.filter((notification) => !targetId || notification.id === targetId),
   )
   const matchedNotification = businessNavbarNotifications.value.find((notification) => notification.id === targetId)
-  if (matchedNotification?.section && availableSidebarSectionIds.value.includes(matchedNotification.section)) {
-    activeSection.value = matchedNotification.section
+  const targetSection = resolvePersistedBusinessSection(matchedNotification?.section)
+  if (availableSidebarSectionIds.value.includes(targetSection)) {
+    activeSection.value = targetSection
   }
   isNotificationMenuOpen.value = false
 }
@@ -468,86 +591,117 @@ const sidebarGroups = computed(() => {
       id: 'dashboard',
       label: 'Dashboard',
       icon: 'bi bi-grid-1x2-fill',
+      description: 'Overview and live workspace activity',
       items: [
-        { id: 'dashboard', label: 'Dashboard' },
+        {
+          id: 'dashboard',
+          label: 'Dashboard',
+          description: 'Open business overview, cards, and insights',
+        },
       ],
     },
     {
       id: 'recruitment',
       label: 'Recruitment',
       icon: 'bi bi-briefcase-fill',
+      description: 'Posting, approvals, and applicant flow',
       items: [
         {
           id: 'job-posting',
-          label: 'Job Posting',
+          label: 'Job Posts',
+          description: 'Create and manage business job listings',
         },
         {
           id: 'job-post-approval',
-          label: 'Job Post Approval',
+          label: 'Approval Queue',
+          description: 'Review pending job posts before publishing',
         },
         {
           id: 'applicant-management',
-          label: 'Applicant Management',
+          label: 'Applicants',
+          description: 'Track applicant progress and hiring actions',
+        },
+        {
+          id: 'issue-offer',
+          label: 'Issue Offer',
+          description: 'Prepare and send job offers to approved or interview-pass applicants',
+        },
+        {
+          id: 'contract-signing',
+          label: 'Contract Signing',
+          description: 'Prepare contracts after accepted offers and complete countersigning',
         },
       ],
     },
     {
       id: 'assessment',
-      label: 'Assessment Management',
+      label: 'Assessments',
       icon: 'bi bi-ui-checks-grid',
+      description: 'Templates and applicant scoring',
       items: [
         {
           id: 'assessment-management',
-          label: 'Create Assesment ',
+          label: 'Assessment Builder',
+          description: 'Create and organize assessment templates',
         },
         {
           id: 'applicant-score',
           label: 'Applicant Score',
+          description: 'Review applicant score results and ranking',
         },
       ],
     },
     {
       id: 'interview',
-      label: 'Interview Management',
+      label: 'Interviews',
       icon: 'bi bi-calendar-event-fill',
+      description: 'Interview schedules and review flow',
       items: [
         {
           id: 'interview-scheduling',
-          label: 'Interview Scheduling',
+          label: 'Interview Schedule',
+          description: 'Plan interview slots and panel handling',
         },
       ],
     },
     {
       id: 'training',
-      label: 'Training Management',
+      label: 'Training',
       icon: 'bi bi-journal-richtext',
+      description: 'Templates and onboarding preparation',
       items: [
         {
           id: 'training-templates',
           label: 'Training Templates',
+          description: 'Manage training and onboarding templates',
         },
       ],
     },
     {
       id: 'employees',
-      label: 'Team Members',
+      label: 'Team Workspace',
       icon: 'bi bi-people-fill',
+      description: 'Users, employees, and access control',
       items: [
         {
           id: 'user-overview',
-          label: 'User Overview',
+          label: 'Team Overview',
+          description: 'Review linked users and workspace members',
         },
         {
           id: 'create-user',
-          label: 'Create User',
+          label: 'Create Team Login',
+          description: 'Create a new business workspace account',
         },
         {
           id: 'add-employee',
-          label: 'Employer List',
+          label: 'Employee Directory',
+          description: 'Manage employee records and assignments',
         },
         {
           id: 'permissions',
-          label: 'Permissions',
+          label: 'Access Permissions',
+          description: 'Control what appears in the business sidebar',
         },
       ],
     },
@@ -582,6 +736,7 @@ const resolvePersistedBusinessSection = (value) => {
   const normalizedValue = String(value || '').trim()
 
   if (normalizedValue === 'assign-templates') return 'training-templates'
+  if (normalizedValue === 'job-approval') return 'job-post-approval'
   if (!normalizedValue) return 'dashboard'
 
   const availableSectionIds = new Set([
@@ -708,6 +863,41 @@ const restoreBusinessWorkspaceViewState = (state = {}) => {
 
 const hasUnlockedBusinessWorkspace = computed(() => Boolean(authUser.value))
 const showBusinessSidebar = computed(() => true)
+const shouldShowBusinessWorkspaceState = computed(() =>
+  !hasUnlockedBusinessWorkspace.value || Boolean(businessWorkspaceBootError.value && !hasUnlockedBusinessWorkspace.value),
+)
+const businessWorkspaceState = computed(() => {
+  if (businessWorkspaceBootError.value) {
+    return {
+      tone: 'error',
+      title: 'Business workspace unavailable',
+      description: businessWorkspaceBootError.value,
+      actionLabel: 'Retry loading',
+      showRetry: true,
+      showLoginAction: true,
+    }
+  }
+
+  if (isBusinessWorkspaceBooting.value) {
+    return {
+      tone: 'loading',
+      title: 'Opening business workspace',
+      description: 'Preparing your business account, sidebar, and dashboard details.',
+      actionLabel: '',
+      showRetry: false,
+      showLoginAction: false,
+    }
+  }
+
+  return {
+    tone: 'info',
+    title: 'Redirecting to login',
+    description: 'Your business session needs to be refreshed before the workspace can open.',
+    actionLabel: '',
+    showRetry: false,
+    showLoginAction: true,
+  }
+})
 const availableSidebarSectionIds = computed(() =>
   sidebarGroups.value.flatMap((group) => group.items.map((item) => item.id)),
 )
@@ -718,7 +908,10 @@ const getSidebarItemIcon = (itemId = '') =>
   premiumNavigationItems.find((item) => item.id === itemId)?.icon
   || ({
     'job-posting': 'bi bi-megaphone-fill',
+    'job-post-approval': 'bi bi-patch-check-fill',
     'applicant-management': 'bi bi-people-fill',
+    'issue-offer': 'bi bi-envelope-paper-fill',
+    'contract-signing': 'bi bi-pen-fill',
     'user-overview': 'bi bi-people',
     'create-user': 'bi bi-person-plus-fill',
     'add-employee': 'bi bi-person-vcard-fill',
@@ -737,6 +930,10 @@ const setSidebarLinkRef = (id, element) => {
 
 const setJobPostUnlimitedHighlightRef = (element) => {
   jobPostUnlimitedHighlightRef.value = element || null
+}
+
+const setProfileAvatarInputElement = (element) => {
+  profileAvatarInputRef.value = element || null
 }
 
 const businessName = computed(() =>
@@ -778,6 +975,24 @@ const staticBusinessSectionContent = {
       { title: 'New Applicants', copy: 'Open the newest candidate submissions and review their fit for your roles.' },
       { title: 'Shortlist Queue', copy: 'Keep promising applicants organized so the next steps are easier to manage.' },
       { title: 'Interview Tracking', copy: 'Monitor who is ready for interview and what follow-up is still pending.' },
+    ],
+  },
+  'issue-offer': {
+    title: 'Issue Offer',
+    description: 'Bring back the offer queue in the sidebar so approved or interview-pass applicants can receive their job offer in real time.',
+    cards: [
+      { title: 'Offer Queue', copy: 'Approved applicants and completed interview passers appear here once they are ready for an offer.' },
+      { title: 'Draft & Send', copy: 'Write the offer letter, compensation, dates, and deadlines before sending it to the applicant workspace.' },
+      { title: 'Track Responses', copy: 'See whether the applicant has accepted, declined, or is still reviewing the job offer.' },
+    ],
+  },
+  'contract-signing': {
+    title: 'Contract Signing',
+    description: 'Continue the hiring flow after accepted offers by sending contracts and completing business countersigning in real time.',
+    cards: [
+      { title: 'Accepted Offers', copy: 'Applicants who confirm their offer move into this contract preparation queue automatically.' },
+      { title: 'Send Contract', copy: 'Prepare the employment contract with compensation, start date, and onboarding notes before sending.' },
+      { title: 'Countersign', copy: 'Once the applicant signs, complete the final business signature and archive the hire status.' },
     ],
   },
   'assessment-management': {
@@ -2423,6 +2638,8 @@ const permissionModuleSections = [
       { id: 'job-posting', label: 'Job Posting', description: 'Create and manage job opportunities.' },
       { id: 'job-post-approval', label: 'Job Post Approval', description: 'Approve pending job posts submitted by workspace users.' },
       { id: 'applicant-management', label: 'Applicant Management', description: 'Review applicants and move them through recruitment.' },
+      { id: 'issue-offer', label: 'Issue Offer', description: 'Write and send job offers to approved or interview-pass applicants.' },
+      { id: 'contract-signing', label: 'Contract Signing', description: 'Prepare contracts after offer acceptance and complete signing.' },
     ],
   },
   {
@@ -2555,6 +2772,17 @@ const syncPermissionRoleWorkflowState = (role) => {
   return false
 }
 const createPermissionRoleColor = (index = 0) => permissionRoleColorPalette[index % permissionRoleColorPalette.length]
+const findStoredBusinessPermissionModule = (storedModules = [], moduleIds = []) => {
+  if (!Array.isArray(storedModules)) return null
+
+  const normalizedIds = (Array.isArray(moduleIds) ? moduleIds : [moduleIds])
+    .map((moduleId) => String(moduleId || '').trim())
+    .filter(Boolean)
+
+  return normalizedIds
+    .map((moduleId) => storedModules.find((module) => String(module?.id || '').trim() === moduleId) || null)
+    .find(Boolean) || null
+}
 const createPermissionModules = (storedModules = []) =>
   applyPermissionRoleWorkflowRules(permissionModuleCatalog.map((meta) => {
     const legacyUserManagementModule = Array.isArray(storedModules)
@@ -2563,6 +2791,9 @@ const createPermissionModules = (storedModules = []) =>
     const storedModule = Array.isArray(storedModules)
       ? storedModules.find((module) => module?.id === meta.id)
         || ((meta.id === 'user-overview' || meta.id === 'create-user' || meta.id === 'add-employee') ? legacyUserManagementModule : null)
+        || (meta.id === 'job-post-approval' ? findStoredBusinessPermissionModule(storedModules, ['job-approval']) : null)
+        || (meta.id === 'issue-offer' ? findStoredBusinessPermissionModule(storedModules, ['issue-offer', 'applicant-management']) : null)
+        || (meta.id === 'contract-signing' ? findStoredBusinessPermissionModule(storedModules, ['contract-signing', 'issue-offer', 'applicant-management']) : null)
       : null
 
     return {
@@ -2614,6 +2845,8 @@ const createDefaultPermissionRoles = () => [
       'job-posting',
       'job-post-approval',
       'applicant-management',
+      'issue-offer',
+      'contract-signing',
       'assessment-management',
       'applicant-score',
       'interview-scheduling',
@@ -3120,8 +3353,19 @@ const formatApplicantManagementStatusLabel = (value) => {
   if (!normalizedStatus) return 'Pending'
   if (['pending', 'applied', 'submitted'].includes(normalizedStatus)) return 'Pending'
   if (normalizedStatus.includes('interview')) return 'Interview'
-  if (['accepted', 'approved', 'hired'].includes(normalizedStatus)) return 'Approved'
-  if (['rejected', 'declined', 'denied'].includes(normalizedStatus)) return 'Rejected'
+  if (
+    ['accepted', 'approved', 'hired'].includes(normalizedStatus)
+    || normalizedStatus.includes('accept')
+    || normalizedStatus.includes('approv')
+    || normalizedStatus.includes('hire')
+    || normalizedStatus.includes('onboard')
+  ) return 'Approved'
+  if (
+    ['rejected', 'declined', 'denied'].includes(normalizedStatus)
+    || normalizedStatus.includes('reject')
+    || normalizedStatus.includes('declin')
+    || normalizedStatus.includes('deny')
+  ) return 'Rejected'
   if (['discontinued', 'cancelled', 'canceled'].includes(normalizedStatus)) return 'Discontinued'
   if (['reviewing', 'under review', 'in_review'].includes(normalizedStatus)) return 'Under Review'
   return normalizedStatus
@@ -3163,6 +3407,312 @@ const getApplicantManagementFinalActionState = (value) => {
   }
 }
 
+const businessJobOfferRecords = ref([])
+const isBusinessIssueOfferOpen = ref(false)
+const businessIssueOfferSelectedApplicationId = ref('')
+const isBusinessJobOfferSaving = ref(false)
+const businessIssueOfferFormError = ref('')
+const createDefaultBusinessIssueOfferDraft = () => ({
+  offerTitle: '',
+  compensation: '',
+  startDate: '',
+  responseDeadline: '',
+  offerLetter: '',
+})
+const businessIssueOfferDraft = ref(createDefaultBusinessIssueOfferDraft())
+
+const normalizeBusinessJobOfferStatus = (value) =>
+  String(value || 'not_sent').trim().toLowerCase() || 'not_sent'
+
+const getBusinessJobOfferStatusTone = (value) => {
+  const normalizedStatus = normalizeBusinessJobOfferStatus(value)
+  if (normalizedStatus === 'accepted') return 'success'
+  if (normalizedStatus === 'rejected') return 'danger'
+  if (normalizedStatus === 'sent') return 'warning'
+  return 'muted'
+}
+
+const formatBusinessJobOfferStatusLabel = (value) => {
+  const normalizedStatus = normalizeBusinessJobOfferStatus(value)
+  if (normalizedStatus === 'accepted') return 'Offer Accepted'
+  if (normalizedStatus === 'rejected') return 'Offer Declined'
+  if (normalizedStatus === 'sent') return 'Offer Sent'
+  return 'Ready for Offer'
+}
+
+const getBusinessJobOfferActivityTime = (record = {}) =>
+  Math.max(
+    Date.parse(String(record?.applicantRespondedAt || '').trim()) || 0,
+    Date.parse(String(record?.sentAt || '').trim()) || 0,
+    Date.parse(String(record?.updatedAt || '').trim()) || 0,
+    Date.parse(String(record?.createdAt || '').trim()) || 0,
+  )
+
+const upsertBusinessJobOfferRecord = (record = {}) => {
+  const normalizedRecord = normalizeJobOfferRecord(record)
+  if (!normalizedRecord?.id) return
+
+  businessJobOfferRecords.value = [
+    normalizedRecord,
+    ...businessJobOfferRecords.value.filter((entry) => String(entry?.id || '').trim() !== normalizedRecord.id),
+  ]
+}
+
+const getLatestBusinessJobOfferByApplicationId = (applicationId) => {
+  const normalizedApplicationId = String(applicationId || '').trim()
+  if (!normalizedApplicationId) return null
+
+  const liveOffer = businessJobOfferRecords.value
+    .filter((record) => String(record?.applicationId || '').trim() === normalizedApplicationId)
+    .reduce((selectedRecord, record) => {
+      const selectedTime = getBusinessJobOfferActivityTime(selectedRecord)
+      const currentTime = getBusinessJobOfferActivityTime(record)
+
+      return currentTime >= selectedTime ? record : selectedRecord
+    }, null)
+  const mirroredOffer = buildJobOfferRecordFromApplication(
+    businessJobApplications.value.find((record) => String(record?.id || '').trim() === normalizedApplicationId) || null,
+  )
+
+  if (!liveOffer) return mirroredOffer
+  if (!mirroredOffer) return liveOffer
+
+  return getBusinessJobOfferActivityTime(mirroredOffer) >= getBusinessJobOfferActivityTime(liveOffer)
+    ? mirroredOffer
+    : liveOffer
+}
+
+const buildBusinessIssueOfferStageSummary = (application = {}) => {
+  const applicationId = String(application?.id || '').trim()
+  const latestInterview = getLatestBusinessInterviewSchedule(applicationId)
+  const hasCompletedFinalInterview = hasCompletedBusinessInterviewType(applicationId, 'final')
+  const hasCompletedInitialInterview = hasCompletedBusinessInterviewType(applicationId, 'initial')
+  const passedStageLabel = hasCompletedFinalInterview
+    ? 'Final Interview Completed'
+    : hasCompletedInitialInterview
+      ? 'Initial Interview Completed'
+      : isApprovedBusinessApplication(application)
+        ? 'Application Approved'
+        : 'Ready for Offer'
+
+  return {
+    interviewType: hasCompletedFinalInterview ? 'final' : 'initial',
+    passedStageLabel,
+    completedAt: String(
+      latestInterview?.scheduledAt
+      || latestInterview?.updatedAt
+      || application?.approvedAt
+      || application?.reviewedAt
+      || application?.updatedAt
+      || application?.appliedAt
+      || application?.createdAt
+      || '',
+    ).trim(),
+    interviewer: String(
+      latestInterview?.interviewer
+      || application?.reviewedByName
+      || authUser.value?.name
+      || businessName.value
+      || 'Business Hiring Team',
+    ).trim(),
+  }
+}
+
+const canIssueOfferForApplication = (application = {}) => {
+  if (!application || !isBusinessApplicationLinkedToPostedJob(application)) return false
+
+  const normalizedStatus = normalizeUserOverviewValue(application?.status || 'pending')
+  if (['rejected', 'discontinued'].includes(normalizedStatus)) return false
+
+  const applicationId = String(application?.id || '').trim()
+  return hasCompletedBusinessInterviewType(applicationId, 'final') || isApprovedBusinessApplication(application)
+}
+
+const buildBusinessIssueOfferLetter = (application = {}, offer = {}, stageSummary = {}) => {
+  const applicantName = String(application?.applicantName || 'Applicant').trim() || 'Applicant'
+  const jobTitle = String(application?.jobTitle || 'the position').trim() || 'the position'
+  const companyLabel = String(businessName.value || application?.businessName || application?.companyName || 'our business').trim()
+  const compensation = String(offer?.compensation || application?.salaryRange || 'the compensation package discussed').trim()
+  const startDate = String(offer?.startDate || '').trim()
+  const responseDeadline = String(offer?.responseDeadline || '').trim()
+
+  return [
+    `Hello ${applicantName},`,
+    '',
+    `We are pleased to offer you the ${jobTitle} role at ${companyLabel}.`,
+    '',
+    `Compensation: ${compensation}`,
+    startDate ? `Preferred start date: ${startDate}` : 'Preferred start date: To be finalized with you after confirmation.',
+    '',
+    `This offer follows your ${String(stageSummary?.passedStageLabel || 'application progress').trim().toLowerCase()}.`,
+    responseDeadline ? `Please respond on or before ${responseDeadline}.` : 'Please respond at your earliest convenience.',
+    '',
+    'If you accept this offer, the contract signing step will be opened in your applicant workspace automatically.',
+    '',
+    `Regards,`,
+    companyLabel,
+  ].join('\n')
+}
+
+const buildBusinessIssueOfferCandidate = (application = {}) => {
+  if (!application) return null
+
+  const latestOffer = getLatestBusinessJobOfferByApplicationId(application?.id)
+  const stageSummary = buildBusinessIssueOfferStageSummary(application)
+
+  return {
+    id: String(application?.id || '').trim(),
+    applicationId: String(application?.id || '').trim(),
+    applicantId: String(application?.applicantId || application?.applicant_id || '').trim(),
+    applicantName: String(application?.applicantName || 'Applicant').trim() || 'Applicant',
+    applicantEmail: String(application?.applicantEmail || '').trim().toLowerCase(),
+    applicantAvatar: mediaUrl(String(application?.applicantAvatar || application?.avatar || application?.avatar_url || '').trim()),
+    jobId: String(application?.jobId || application?.job_id || '').trim(),
+    jobTitle: String(application?.jobTitle || 'Applied Job').trim() || 'Applied Job',
+    passedStageLabel: stageSummary.passedStageLabel,
+    completedAt: stageSummary.completedAt,
+    interviewer: stageSummary.interviewer,
+    interviewType: stageSummary.interviewType,
+    offer: latestOffer,
+  }
+}
+
+const applyBusinessIssueOfferDraft = (application = {}) => {
+  const targetApplication = application || null
+  const latestOffer = getLatestBusinessJobOfferByApplicationId(targetApplication?.id)
+  const stageSummary = buildBusinessIssueOfferStageSummary(targetApplication)
+  const today = new Date()
+  const defaultStartDate = new Date(today)
+  defaultStartDate.setDate(defaultStartDate.getDate() + 7)
+  const defaultDeadline = new Date(today)
+  defaultDeadline.setDate(defaultDeadline.getDate() + 5)
+
+  const nextDraft = {
+    offerTitle: String(latestOffer?.offerTitle || `${String(targetApplication?.jobTitle || 'Job').trim()} Job Offer`).trim(),
+    compensation: String(latestOffer?.compensation || targetApplication?.salaryRange || '').trim(),
+    startDate: String(latestOffer?.startDate || defaultStartDate.toISOString().slice(0, 10)).trim(),
+    responseDeadline: String(latestOffer?.responseDeadline || defaultDeadline.toISOString().slice(0, 10)).trim(),
+    offerLetter: String(
+      latestOffer?.offerLetter
+      || buildBusinessIssueOfferLetter(targetApplication, {
+        compensation: latestOffer?.compensation || targetApplication?.salaryRange || '',
+        startDate: latestOffer?.startDate || defaultStartDate.toISOString().slice(0, 10),
+        responseDeadline: latestOffer?.responseDeadline || defaultDeadline.toISOString().slice(0, 10),
+      }, stageSummary),
+    ).trim(),
+  }
+
+  businessIssueOfferDraft.value = nextDraft
+}
+
+const selectedBusinessIssueOfferCandidate = computed(() =>
+  buildBusinessIssueOfferCandidate(getApplicantManagementApplicationById(businessIssueOfferSelectedApplicationId.value)),
+)
+
+const businessIssueOfferMinDate = computed(() => new Date().toISOString().slice(0, 10))
+
+const openIssueOfferModal = (applicationId) => {
+  if (!canEditBusinessModule('issue-offer') && !canEditBusinessModule('applicant-management')) {
+    showPaymentToast('Your role has view-only access for Issue Offer.', 'warning')
+    return
+  }
+
+  const targetApplication = getApplicantManagementApplicationById(applicationId)
+  if (!targetApplication) {
+    showPaymentToast('That applicant application could not be found.', 'error')
+    return
+  }
+  if (!canIssueOfferForApplication(targetApplication)) {
+    showPaymentToast('Finish the final interview or approve the applicant before sending a job offer.', 'warning')
+    return
+  }
+
+  businessIssueOfferSelectedApplicationId.value = String(targetApplication.id || '').trim()
+  applyBusinessIssueOfferDraft(targetApplication)
+  businessIssueOfferFormError.value = ''
+  isBusinessIssueOfferOpen.value = true
+}
+
+const closeIssueOfferModal = () => {
+  if (isBusinessJobOfferSaving.value) return
+
+  isBusinessIssueOfferOpen.value = false
+  businessIssueOfferSelectedApplicationId.value = ''
+  businessIssueOfferDraft.value = createDefaultBusinessIssueOfferDraft()
+  businessIssueOfferFormError.value = ''
+}
+
+const setBusinessIssueOfferField = (field, value) => {
+  businessIssueOfferDraft.value = {
+    ...businessIssueOfferDraft.value,
+    [field]: value,
+  }
+}
+
+const submitBusinessIssueOffer = async () => {
+  const targetApplication = getApplicantManagementApplicationById(businessIssueOfferSelectedApplicationId.value)
+  const candidate = selectedBusinessIssueOfferCandidate.value
+  if (!targetApplication || !candidate) {
+    businessIssueOfferFormError.value = 'The selected applicant could not be found.'
+    return
+  }
+  if (isBusinessJobOfferSaving.value) return
+
+  const requiredFields = [
+    ['offer title', businessIssueOfferDraft.value.offerTitle],
+    ['compensation', businessIssueOfferDraft.value.compensation],
+    ['start date', businessIssueOfferDraft.value.startDate],
+    ['response deadline', businessIssueOfferDraft.value.responseDeadline],
+    ['offer letter', businessIssueOfferDraft.value.offerLetter],
+  ]
+  const missingFields = requiredFields
+    .filter(([, value]) => String(value || '').trim() === '')
+    .map(([label]) => label)
+
+  if (missingFields.length) {
+    businessIssueOfferFormError.value = `Please complete the ${missingFields.join(', ')} before sending the offer.`
+    return
+  }
+
+  try {
+    isBusinessJobOfferSaving.value = true
+    businessIssueOfferFormError.value = ''
+    const latestOffer = getLatestBusinessJobOfferByApplicationId(targetApplication.id)
+    const savedOffer = await saveBusinessJobOfferRecord({
+      id: String(latestOffer?.id || candidate.applicationId).trim(),
+      applicationId: candidate.applicationId,
+      workspaceOwnerId: getWorkspaceOwnerDirectoryId(),
+      workspaceOwnerName: businessName.value,
+      workspaceOwnerEmail: String(authUser.value?.email || authUser.value?.business_contact_email || '').trim().toLowerCase(),
+      applicantId: candidate.applicantId,
+      applicantName: candidate.applicantName,
+      applicantEmail: candidate.applicantEmail,
+      applicantAvatar: String(targetApplication?.applicantAvatar || '').trim(),
+      jobId: candidate.jobId,
+      jobTitle: candidate.jobTitle,
+      interviewType: candidate.interviewType || 'final',
+      offerTitle: businessIssueOfferDraft.value.offerTitle,
+      offerLetter: businessIssueOfferDraft.value.offerLetter,
+      compensation: businessIssueOfferDraft.value.compensation,
+      startDate: businessIssueOfferDraft.value.startDate,
+      responseDeadline: businessIssueOfferDraft.value.responseDeadline,
+      offerStatus: 'sent',
+      applicantResponseNote: '',
+      applicantRespondedAt: '',
+      createdAt: latestOffer?.createdAt || new Date().toISOString(),
+      sentAt: new Date().toISOString(),
+    })
+    upsertBusinessJobOfferRecord(savedOffer)
+    showPaymentToast(`Job offer sent to ${candidate.applicantName}. The applicant can now review it from their Job Offers page.`, 'success')
+    closeIssueOfferModal()
+  } catch (error) {
+    businessIssueOfferFormError.value = error instanceof Error ? error.message : 'Unable to send this job offer right now.'
+    showPaymentToast(businessIssueOfferFormError.value, 'error')
+  } finally {
+    isBusinessJobOfferSaving.value = false
+  }
+}
+
 // Applicant management transforms raw applications into table rows at modal-ready detail objects.
 const applicantManagementRows = computed(() =>
   businessJobApplications.value.map((application, index) => {
@@ -3174,6 +3724,21 @@ const applicantManagementRows = computed(() =>
     const disabilityLabel = String(application?.applicantDisability || 'Not specified').trim() || 'Not specified'
     const barangayLabel = String(application?.applicantBarangay || 'Not specified').trim() || 'Not specified'
     const languageLabel = String(application?.applicantLanguage || 'Not specified').trim() || 'Not specified'
+    const latestOffer = getLatestBusinessJobOfferByApplicationId(application?.id)
+    const offerStatus = normalizeBusinessJobOfferStatus(latestOffer?.offerStatus)
+    const canIssueOffer = canIssueOfferForApplication(application)
+    const offerStatusLabel = canIssueOffer || latestOffer
+      ? formatBusinessJobOfferStatusLabel(offerStatus)
+      : 'Waiting for Final Interview'
+    const offerStatusMeta = latestOffer
+      ? latestOffer.offerStatus === 'accepted'
+        ? `Accepted ${formatUserOverviewDate(latestOffer?.applicantRespondedAt || latestOffer?.updatedAt || latestOffer?.sentAt)}`
+        : latestOffer.offerStatus === 'rejected'
+          ? `Declined ${formatUserOverviewDate(latestOffer?.applicantRespondedAt || latestOffer?.updatedAt || latestOffer?.sentAt)}`
+          : `Sent ${formatUserOverviewDate(latestOffer?.sentAt || latestOffer?.updatedAt || latestOffer?.createdAt)}`
+      : canIssueOffer
+        ? 'Ready to send from Business'
+        : 'Complete the final interview or approval first'
 
     return {
       id: String(application?.id || `application-${index + 1}`).trim() || `application-${index + 1}`,
@@ -3192,8 +3757,69 @@ const applicantManagementRows = computed(() =>
       avatarClass: 'business-user-overview__avatar--ready',
       avatarUrl: mediaUrl(String(application?.applicantAvatar || application?.avatar || application?.avatar_url || '').trim()),
       initials: buildUserOverviewInitials(application?.applicantName, 'AP'),
+      canIssueOffer,
+      offerStatusLabel,
+      offerStatusMeta,
+      offerTone: latestOffer ? getBusinessJobOfferStatusTone(offerStatus) : canIssueOffer ? 'warning' : 'muted',
     }
   }),
+)
+const issueOfferQueueRows = computed(() =>
+  businessJobApplications.value
+    .map((application) => {
+      const latestOffer = getLatestBusinessJobOfferByApplicationId(application?.id)
+      const isEligible = canIssueOfferForApplication(application)
+      if (!isEligible && !latestOffer) return null
+
+      const candidate = buildBusinessIssueOfferCandidate(application)
+      if (!candidate) return null
+
+      const normalizedOfferStatus = normalizeBusinessJobOfferStatus(latestOffer?.offerStatus)
+      const offerMeta = latestOffer
+        ? normalizedOfferStatus === 'accepted'
+          ? `Accepted ${formatUserOverviewDate(latestOffer?.applicantRespondedAt || latestOffer?.updatedAt || latestOffer?.sentAt)}`
+          : normalizedOfferStatus === 'rejected'
+            ? `Declined ${formatUserOverviewDate(latestOffer?.applicantRespondedAt || latestOffer?.updatedAt || latestOffer?.sentAt)}`
+            : `Sent ${formatUserOverviewDate(latestOffer?.sentAt || latestOffer?.updatedAt || latestOffer?.createdAt)}`
+        : isEligible
+          ? 'Ready to send from Business'
+          : 'Waiting for offer activity'
+
+      return {
+        id: candidate.applicationId,
+        applicantName: candidate.applicantName,
+        applicantEmail: candidate.applicantEmail,
+        applicantAvatar: candidate.applicantAvatar,
+        applicantInitials: buildUserOverviewInitials(candidate.applicantName, 'AP'),
+        jobTitle: candidate.jobTitle,
+        offerTitle: String(latestOffer?.offerTitle || '').trim(),
+        passedStageLabel: candidate.passedStageLabel,
+        completedAt: candidate.completedAt,
+        interviewer: candidate.interviewer,
+        interviewType: candidate.interviewType,
+        offerStatus: normalizedOfferStatus,
+        offerStatusLabel: formatBusinessJobOfferStatusLabel(latestOffer?.offerStatus),
+        offerTone: latestOffer ? getBusinessJobOfferStatusTone(latestOffer?.offerStatus) : 'warning',
+        offerMeta,
+        actionLabel: normalizedOfferStatus === 'sent'
+          ? 'Edit Offer'
+          : ['accepted', 'rejected'].includes(normalizedOfferStatus)
+            ? 'Resend Offer'
+            : 'Issue Offer',
+      }
+    })
+    .filter(Boolean)
+    .sort((left, right) => {
+      const leftInterviewWeight = left.interviewType === 'final' ? 0 : 1
+      const rightInterviewWeight = right.interviewType === 'final' ? 0 : 1
+      if (leftInterviewWeight !== rightInterviewWeight) return leftInterviewWeight - rightInterviewWeight
+
+      const timeDifference = (Date.parse(String(right.completedAt || '').trim()) || 0)
+        - (Date.parse(String(left.completedAt || '').trim()) || 0)
+      if (timeDifference) return timeDifference
+
+      return String(left.applicantName || '').localeCompare(String(right.applicantName || ''))
+    }),
 )
 const resolveDashboardApplicantFeedTone = (value) => {
   const normalizedStatus = normalizeUserOverviewValue(formatApplicantManagementStatusLabel(value))
@@ -3973,6 +4599,39 @@ const restoreEmployeeDirectoryState = () => {
 }
 const getWorkspaceOwnerDirectoryId = (user = authUser.value) =>
   String(user?.workspace_owner_id || user?.workspaceOwnerId || user?.id || '').trim()
+const collectBusinessOwnerQueryCandidates = (user = authUser.value) => {
+  const ids = [
+    user?.workspace_owner_id,
+    user?.workspaceOwnerId,
+    user?.owner_id,
+    user?.ownerId,
+    user?.employer_id,
+    user?.employerId,
+    user?.uid,
+    user?.user_id,
+    user?.id,
+  ]
+    .map((value) => String(value || '').trim())
+    .filter(Boolean)
+
+  const emails = [
+    user?.workspace_owner_email,
+    user?.workspaceOwnerEmail,
+    user?.owner_email,
+    user?.ownerEmail,
+    user?.business_contact_email,
+    user?.company_email,
+    user?.email,
+    user?.gmail,
+  ]
+    .map((value) => String(value || '').trim().toLowerCase())
+    .filter(Boolean)
+
+  return {
+    ids: [...new Set(ids)],
+    emails: [...new Set(emails)],
+  }
+}
 const startBusinessMemberEmployerSync = () => {
   stopBusinessMemberEmployerSync()
 
@@ -4066,19 +4725,79 @@ const startWorkspaceJobPostsSync = () => {
 const startBusinessJobApplicationsFirestoreSync = () => {
   stopBusinessJobApplicationsSync()
 
-  const workspaceOwnerId = getWorkspaceOwnerDirectoryId()
-  if (!workspaceOwnerId) {
+  const ownerQueryCandidates = collectBusinessOwnerQueryCandidates()
+  const workspaceOwnerId = ownerQueryCandidates.ids[0] || ''
+  if (!ownerQueryCandidates.ids.length && !ownerQueryCandidates.emails.length) {
     businessJobApplications.value = []
     return
   }
 
   stopBusinessJobApplicationsSync = subscribeToBusinessJobApplications(
-    workspaceOwnerId,
+    {
+      workspaceOwnerId,
+      workspaceOwnerIds: ownerQueryCandidates.ids,
+      workspaceOwnerEmail: ownerQueryCandidates.emails[0] || '',
+      workspaceOwnerEmails: ownerQueryCandidates.emails,
+    },
     (applications) => {
       businessJobApplications.value = Array.isArray(applications) ? applications : []
     },
     (error) => {
       console.warn('[business-workspace] Applicant applications subscription failed.', error)
+    },
+  )
+}
+
+const startBusinessJobOfferFirestoreSync = () => {
+  stopBusinessJobOfferSync()
+
+  const ownerQueryCandidates = collectBusinessOwnerQueryCandidates()
+  const workspaceOwnerId = ownerQueryCandidates.ids[0] || ''
+  if (!ownerQueryCandidates.ids.length && !ownerQueryCandidates.emails.length) {
+    businessJobOfferRecords.value = []
+    return
+  }
+
+  stopBusinessJobOfferSync = subscribeToBusinessJobOffers(
+    {
+      workspaceOwnerId,
+      workspaceOwnerIds: ownerQueryCandidates.ids,
+      workspaceOwnerEmail: ownerQueryCandidates.emails[0] || '',
+      workspaceOwnerEmails: ownerQueryCandidates.emails,
+    },
+    (records) => {
+      businessJobOfferRecords.value = Array.isArray(records) ? records : []
+    },
+    (error) => {
+      console.warn('[business-workspace] Job offer subscription failed.', error)
+      businessJobOfferRecords.value = []
+    },
+  )
+}
+
+const startBusinessContractFirestoreSync = () => {
+  stopBusinessContractSync()
+
+  const ownerQueryCandidates = collectBusinessOwnerQueryCandidates()
+  const workspaceOwnerId = ownerQueryCandidates.ids[0] || ''
+  if (!ownerQueryCandidates.ids.length && !ownerQueryCandidates.emails.length) {
+    businessContractRecords.value = []
+    return
+  }
+
+  stopBusinessContractSync = subscribeToBusinessContracts(
+    {
+      workspaceOwnerId,
+      workspaceOwnerIds: ownerQueryCandidates.ids,
+      workspaceOwnerEmail: ownerQueryCandidates.emails[0] || '',
+      workspaceOwnerEmails: ownerQueryCandidates.emails,
+    },
+    (records) => {
+      businessContractRecords.value = Array.isArray(records) ? records : []
+    },
+    (error) => {
+      console.warn('[business-workspace] Contract signing subscription failed.', error)
+      businessContractRecords.value = []
     },
   )
 }
@@ -4409,6 +5128,428 @@ const fallbackAssignableAssessmentTemplates = [
   { id: 'sample-operations-check', title: 'Operations Readiness Check' },
 ]
 const approvedApplicantProfiles = ref([])
+const businessContractRecords = ref([])
+const contractSigningSelectedRowId = ref('')
+const contractSigningFilter = ref('all')
+const isBusinessContractSaving = ref(false)
+const activeBusinessContractSigningId = ref('')
+const businessContractSignatureName = ref('')
+const createDefaultBusinessContractDraft = () => ({
+  id: '',
+  applicationId: '',
+  applicantId: '',
+  applicantName: '',
+  applicantEmail: '',
+  jobId: '',
+  jobTitle: '',
+  companyName: '',
+  businessName: '',
+  workspaceOwnerId: '',
+  workspaceOwnerEmail: '',
+  contractTitle: '',
+  employmentType: '',
+  salaryOffer: '',
+  startDate: '',
+  notes: '',
+  contractBody: '',
+})
+const businessContractDraft = ref(createDefaultBusinessContractDraft())
+
+const normalizeBusinessContractStatus = (value) =>
+  String(value || '').trim().toLowerCase()
+
+const getBusinessContractStatusLabel = (value = '') => {
+  const normalizedStatus = normalizeBusinessContractStatus(value)
+  if (normalizedStatus === 'completed') return 'Completed'
+  if (normalizedStatus === 'applicant_signed') return 'Returned by Applicant'
+  if (normalizedStatus === 'sent') return 'Sent to Applicant'
+  return 'Ready to Send'
+}
+
+const getBusinessContractStatusTone = (value = '') => {
+  const normalizedStatus = normalizeBusinessContractStatus(value)
+  if (normalizedStatus === 'completed') return 'success'
+  if (normalizedStatus === 'applicant_signed') return 'info'
+  if (normalizedStatus === 'sent') return 'warning'
+  return 'muted'
+}
+
+const buildBusinessContractBody = (row = {}) => {
+  const applicantName = String(row?.name || row?.applicantName || 'Applicant').trim() || 'Applicant'
+  const businessLabel = String(row?.businessName || row?.companyName || businessName.value || 'Business').trim()
+  const jobTitle = String(row?.jobTitle || row?.role || 'Applied Job').trim() || 'Applied Job'
+  const compensation = String(row?.salaryOffer || row?.compensation || 'To be finalized').trim()
+  const startDate = String(row?.startDate || '').trim()
+  const employmentType = String(row?.employmentType || 'Full-time').trim()
+
+  return [
+    `This Employment Contract is entered into by and between ${businessLabel} and ${applicantName}.`,
+    '',
+    `${applicantName} is being offered the position of ${jobTitle} under a ${employmentType.toLowerCase()} arrangement.`,
+    '',
+    `Compensation: ${compensation}`,
+    startDate ? `Target start date: ${startDate}` : 'Target start date: To be finalized with the applicant.',
+    '',
+    'The employee agrees to perform the responsibilities of the role, follow company policies, and complete any required onboarding steps.',
+    '',
+    'Both parties confirm that electronic signatures captured in this platform are treated as acknowledgement and acceptance of this contract version.',
+  ].join('\n')
+}
+
+const buildBusinessContractDraftFromRow = (row = {}) => ({
+  id: String(row?.contractId || '').trim(),
+  applicationId: String(row?.applicationId || row?.id || '').trim(),
+  applicantId: String(row?.applicantId || '').trim(),
+  applicantName: String(row?.name || 'Applicant').trim() || 'Applicant',
+  applicantEmail: String(row?.email || '').trim().toLowerCase(),
+  jobId: String(row?.jobId || '').trim(),
+  jobTitle: String(row?.jobTitle || row?.role || 'Applied Job').trim() || 'Applied Job',
+  companyName: String(row?.companyName || row?.businessName || businessName.value || '').trim(),
+  businessName: String(row?.businessName || row?.companyName || businessName.value || '').trim(),
+  workspaceOwnerId: getWorkspaceOwnerDirectoryId(),
+  workspaceOwnerEmail: String(authUser.value?.email || authUser.value?.business_contact_email || '').trim().toLowerCase(),
+  contractTitle: String(row?.contractTitle || `${String(row?.jobTitle || 'Employment').trim()} Contract`).trim(),
+  employmentType: String(row?.employmentType || row?.jobType || 'Full-time').trim() || 'Full-time',
+  salaryOffer: String(row?.salaryOffer || row?.compensation || '').trim(),
+  startDate: String(row?.startDate || '').trim(),
+  notes: String(row?.notes || '').trim(),
+  contractBody: String(row?.contractBody || buildBusinessContractBody(row)).trim(),
+})
+
+const contractSigningQueueRows = computed(() => {
+  const applicationById = new Map(
+    businessJobApplications.value
+      .filter((application) => isBusinessApplicationLinkedToPostedJob(application))
+      .map((application) => [String(application?.id || '').trim(), application]),
+  )
+  const contractByApplicationId = new Map(
+    businessContractRecords.value
+      .map((record) => [String(record?.applicationId || '').trim(), record])
+      .filter(([applicationId]) => applicationId),
+  )
+  const candidateApplicationIds = new Set()
+
+  businessJobOfferRecords.value.forEach((offer) => {
+    const applicationId = String(offer?.applicationId || '').trim()
+    if (!applicationId) return
+
+    const offerStatus = normalizeBusinessJobOfferStatus(offer?.offerStatus)
+    if (offerStatus === 'accepted' || contractByApplicationId.has(applicationId)) {
+      candidateApplicationIds.add(applicationId)
+    }
+  })
+
+  contractByApplicationId.forEach((_, applicationId) => {
+    candidateApplicationIds.add(applicationId)
+  })
+
+  return [...candidateApplicationIds]
+    .map((applicationId) => {
+      const application = applicationById.get(applicationId) || getApplicantManagementApplicationById(applicationId) || null
+      const offer = getLatestBusinessJobOfferByApplicationId(applicationId) || null
+      const contract = contractByApplicationId.get(applicationId) || null
+      const contractStatus = normalizeBusinessContractStatus(contract?.status) || 'draft'
+      const offerStatus = normalizeBusinessJobOfferStatus(offer?.offerStatus)
+      const jobTitle = String(offer?.jobTitle || application?.jobTitle || 'Applied Job').trim() || 'Applied Job'
+      const applicantName = String(offer?.applicantName || application?.applicantName || contract?.applicantName || 'Applicant').trim() || 'Applicant'
+      const fallbackOfferStatusLabel = contract
+        ? 'Contract In Progress'
+        : 'Accepted'
+      const activityTime = Math.max(
+        Date.parse(String(contract?.updatedAt || contract?.businessSignedAt || contract?.applicantSignedAt || contract?.sentAt || contract?.createdAt || '').trim()) || 0,
+        Date.parse(String(offer?.applicantRespondedAt || offer?.updatedAt || offer?.sentAt || offer?.createdAt || '').trim()) || 0,
+        Date.parse(String(application?.updatedAt || application?.approvedAt || application?.reviewedAt || '').trim()) || 0,
+      )
+
+      return {
+        id: applicationId,
+        applicationId,
+        contractId: String(contract?.id || '').trim(),
+        applicantId: String(offer?.applicantId || application?.applicantId || contract?.applicantId || '').trim(),
+        name: applicantName,
+        email: String(offer?.applicantEmail || application?.applicantEmail || contract?.applicantEmail || '').trim().toLowerCase(),
+        jobId: String(offer?.jobId || application?.jobId || contract?.jobId || '').trim(),
+        jobTitle,
+        role: jobTitle,
+        jobType: String(application?.jobType || application?.job_type || '').trim(),
+        companyName: String(offer?.workspaceOwnerName || contract?.companyName || application?.companyName || application?.businessName || businessName.value || '').trim(),
+        businessName: String(offer?.workspaceOwnerName || contract?.businessName || application?.businessName || application?.companyName || businessName.value || '').trim(),
+        offerTitle: String(offer?.offerTitle || `${jobTitle} Job Offer`).trim(),
+        offerStatus,
+        offerStatusLabel: offerStatus ? formatBusinessJobOfferStatusLabel(offerStatus) : fallbackOfferStatusLabel,
+        recruitmentStatusLabel: offerStatus ? formatBusinessJobOfferStatusLabel(offerStatus) : fallbackOfferStatusLabel,
+        compensation: String(offer?.compensation || application?.salaryRange || contract?.salaryOffer || '').trim(),
+        startDate: String(contract?.startDate || offer?.startDate || '').trim(),
+        offerAcceptedAt: String(offer?.applicantRespondedAt || '').trim(),
+        status: contractStatus,
+        statusLabel: getBusinessContractStatusLabel(contractStatus),
+        statusTone: getBusinessContractStatusTone(contractStatus),
+        nextStep: contractStatus === 'completed'
+          ? 'Both sides finished signing the contract.'
+          : contractStatus === 'applicant_signed'
+            ? 'Countersign the returned contract to complete hiring.'
+            : contractStatus === 'sent'
+              ? 'Waiting for the applicant to sign the contract.'
+              : 'Prepare and send the contract for this accepted offer.',
+        contractTitle: String(contract?.contractTitle || `${jobTitle} Employment Contract`).trim(),
+        employmentType: String(contract?.employmentType || application?.jobType || application?.job_type || 'Full-time').trim() || 'Full-time',
+        salaryOffer: String(contract?.salaryOffer || offer?.compensation || application?.salaryRange || '').trim(),
+        notes: String(contract?.notes || '').trim(),
+        contractBody: String(contract?.contractBody || buildBusinessContractBody({
+          name: applicantName,
+          jobTitle,
+          businessName: offer?.workspaceOwnerName || application?.businessName || application?.companyName || businessName.value,
+          compensation: offer?.compensation || application?.salaryRange || contract?.salaryOffer || '',
+          startDate: contract?.startDate || offer?.startDate || '',
+          employmentType: contract?.employmentType || application?.jobType || application?.job_type || 'Full-time',
+        })).trim(),
+        sentAt: String(contract?.sentAt || '').trim(),
+        applicantSignedAt: String(contract?.applicantSignedAt || '').trim(),
+        businessSignedAt: String(contract?.businessSignedAt || '').trim(),
+        canSend: offerStatus === 'accepted' && ['draft', 'sent'].includes(contractStatus),
+        canBusinessSign: contractStatus === 'applicant_signed',
+        isApprovedApplication: false,
+        providerEnvelopeId: String(contract?.providerEnvelopeId || '').trim(),
+        lastActivityValue: activityTime,
+      }
+    })
+    .filter((row) => row.applicationId && row.applicantId)
+    .sort((left, right) => {
+      const activityDifference = right.lastActivityValue - left.lastActivityValue
+      if (activityDifference) return activityDifference
+      return left.name.localeCompare(right.name)
+    })
+})
+
+const contractSigningOverviewCards = computed(() => ([
+  {
+    label: 'Ready For Contract',
+    value: String(contractSigningQueueRows.value.length),
+    copy: 'Applicants who confirmed their job offer and are ready for contract handling.',
+  },
+  {
+    label: 'Ready To Send',
+    value: String(contractSigningQueueRows.value.filter((row) => row.status === 'draft').length),
+    copy: 'Accepted offers that still need the contract to be sent from this business page.',
+  },
+  {
+    label: 'Returned By Applicant',
+    value: String(contractSigningQueueRows.value.filter((row) => row.status === 'applicant_signed').length),
+    copy: 'Contracts already signed by the applicant and waiting for business countersign.',
+  },
+  {
+    label: 'Completed',
+    value: String(contractSigningQueueRows.value.filter((row) => row.status === 'completed').length),
+    copy: 'Fully signed contracts finished in the live business flow.',
+  },
+]))
+
+const contractSigningFilterChips = computed(() => {
+  const rows = contractSigningQueueRows.value
+  return [
+    { id: 'all', label: 'All', count: rows.length },
+    { id: 'draft', label: 'Ready To Send', count: rows.filter((row) => row.status === 'draft').length },
+    { id: 'sent', label: 'Awaiting Applicant', count: rows.filter((row) => row.status === 'sent').length },
+    { id: 'applicant_signed', label: 'Returned', count: rows.filter((row) => row.status === 'applicant_signed').length },
+    { id: 'completed', label: 'Completed', count: rows.filter((row) => row.status === 'completed').length },
+  ]
+})
+
+const contractSigningLastSyncedLabel = computed(() => {
+  const latestActivity = Math.max(
+    ...businessJobOfferRecords.value.map((offer) =>
+      Date.parse(String(offer?.applicantRespondedAt || offer?.updatedAt || offer?.sentAt || offer?.createdAt || '').trim()) || 0),
+    ...businessContractRecords.value.map((record) =>
+      Date.parse(String(record?.updatedAt || record?.businessSignedAt || record?.applicantSignedAt || record?.sentAt || record?.createdAt || '').trim()) || 0),
+    0,
+  )
+
+  if (!latestActivity) {
+    return 'Listening for accepted job offers and contract updates in real time.'
+  }
+
+  return `Last contract flow update: ${new Date(latestActivity).toLocaleString('en-US', {
+    month: 'short',
+    day: '2-digit',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  })}`
+})
+
+const contractSigningTraceSummary = computed(() => {
+  const acceptedOffers = businessJobOfferRecords.value.filter((offer) =>
+    normalizeBusinessJobOfferStatus(offer?.offerStatus) === 'accepted').length
+
+  return `${acceptedOffers} accepted offer(s), ${businessContractRecords.value.length} contract record(s), and ${contractSigningQueueRows.value.length} visible queue row(s) matched for this business.`
+})
+
+const filteredContractSigningQueueRows = computed(() => {
+  const activeFilter = String(contractSigningFilter.value || 'all').trim()
+  if (activeFilter === 'all') return contractSigningQueueRows.value
+  return contractSigningQueueRows.value.filter((row) => row.status === activeFilter)
+})
+
+const selectedContractSigningRow = computed(() =>
+  filteredContractSigningQueueRows.value.find((row) => row.id === contractSigningSelectedRowId.value)
+  || contractSigningQueueRows.value.find((row) => row.id === contractSigningSelectedRowId.value)
+  || filteredContractSigningQueueRows.value[0]
+  || contractSigningQueueRows.value[0]
+  || null,
+)
+
+const selectedContractSigningRecord = computed(() =>
+  businessContractRecords.value.find((record) =>
+    String(record?.id || '').trim() === String(selectedContractSigningRow.value?.contractId || '').trim()) || null,
+)
+
+const selectContractSigningRow = (rowId) => {
+  const normalizedRowId = String(rowId || '').trim()
+  if (!normalizedRowId) return
+
+  const matchedRow = contractSigningQueueRows.value.find((row) => row.id === normalizedRowId) || null
+  if (!matchedRow) return
+
+  contractSigningSelectedRowId.value = normalizedRowId
+  businessContractDraft.value = buildBusinessContractDraftFromRow(matchedRow)
+  businessContractSignatureName.value = String(authUser.value?.name || businessName.value || '').trim()
+}
+
+const restoreSelectedContractSigningDraft = () => {
+  if (!selectedContractSigningRow.value) return
+  businessContractDraft.value = buildBusinessContractDraftFromRow(selectedContractSigningRow.value)
+}
+
+const setBusinessContractDraftField = (field, value) => {
+  businessContractDraft.value = {
+    ...businessContractDraft.value,
+    [field]: value,
+  }
+}
+
+const refreshContractSigningQueue = () => {
+  startBusinessJobApplicationsFirestoreSync()
+  startBusinessJobOfferFirestoreSync()
+  startBusinessContractFirestoreSync()
+}
+
+const sendContractToApplicant = async (rowId) => {
+  const normalizedRowId = String(rowId || '').trim()
+  if (!normalizedRowId) return
+
+  const matchedRow = contractSigningQueueRows.value.find((row) => row.id === normalizedRowId) || null
+  if (!matchedRow) return
+
+  selectContractSigningRow(normalizedRowId)
+  const today = new Date().toISOString().slice(0, 10)
+  businessContractDraft.value = {
+    ...buildBusinessContractDraftFromRow(matchedRow),
+    salaryOffer: String(matchedRow.salaryOffer || matchedRow.compensation || '').trim() || 'To be finalized by the business',
+    employmentType: String(matchedRow.employmentType || matchedRow.jobType || '').trim() || 'Full-time',
+    startDate: String(matchedRow.startDate || '').trim() || today,
+    contractBody: String(matchedRow.contractBody || '').trim() || buildBusinessContractBody(matchedRow),
+  }
+
+  await saveAndSendBusinessContract()
+}
+
+const saveAndSendBusinessContract = async () => {
+  if (!canEditBusinessModule('contract-signing')) {
+    showPaymentToast('Your role has view-only access for Contract Signing.', 'warning')
+    return
+  }
+  if (isBusinessContractSaving.value) return
+
+  const selectedRow = selectedContractSigningRow.value
+  const draft = businessContractDraft.value
+  if (!selectedRow) {
+    showPaymentToast('Choose an applicant with an accepted offer before sending a contract.', 'warning')
+    return
+  }
+  if (!selectedRow.canSend) {
+    showPaymentToast('This applicant must confirm the issued job offer before a contract can be sent.', 'warning')
+    return
+  }
+
+  const requiredFields = [
+    ['contract title', draft.contractTitle],
+    ['employment type', draft.employmentType],
+    ['salary offer', draft.salaryOffer],
+    ['start date', draft.startDate],
+    ['contract body', draft.contractBody],
+  ]
+  const missingFields = requiredFields
+    .filter(([, value]) => String(value || '').trim() === '')
+    .map(([label]) => label)
+
+  if (missingFields.length) {
+    showPaymentToast(`Please complete the ${missingFields.join(', ')} before sending the contract.`, 'warning')
+    return
+  }
+
+  try {
+    isBusinessContractSaving.value = true
+    await saveBusinessContractRecord({
+      id: String(draft.id || selectedRow.contractId || '').trim(),
+      applicationId: draft.applicationId || selectedRow.applicationId,
+      applicantId: draft.applicantId || selectedRow.applicantId,
+      applicantName: draft.applicantName || selectedRow.name,
+      applicantEmail: draft.applicantEmail || selectedRow.email,
+      jobId: draft.jobId || selectedRow.jobId,
+      jobTitle: draft.jobTitle || selectedRow.jobTitle,
+      companyName: draft.companyName || selectedRow.companyName,
+      businessName: draft.businessName || selectedRow.businessName,
+      workspaceOwnerId: draft.workspaceOwnerId || getWorkspaceOwnerDirectoryId(),
+      workspaceOwnerName: businessName.value,
+      workspaceOwnerEmail: draft.workspaceOwnerEmail || String(authUser.value?.email || '').trim().toLowerCase(),
+      contractTitle: draft.contractTitle,
+      contractBody: draft.contractBody,
+      salaryOffer: draft.salaryOffer,
+      employmentType: draft.employmentType,
+      startDate: draft.startDate,
+      notes: draft.notes,
+      status: 'sent',
+      sentAt: new Date().toISOString(),
+    })
+    showPaymentToast(`Contract sent to ${selectedRow.name}. The applicant can review and sign it from their Contracts page.`, 'success')
+  } catch (error) {
+    showPaymentToast(error instanceof Error ? error.message : 'Unable to send this contract right now.', 'error')
+  } finally {
+    isBusinessContractSaving.value = false
+  }
+}
+
+const completeBusinessContractSigning = async ({ signatureDataUrl } = {}) => {
+  if (!canEditBusinessModule('contract-signing')) {
+    showPaymentToast('Your role has view-only access for Contract Signing.', 'warning')
+    return
+  }
+
+  const selectedRecord = selectedContractSigningRecord.value
+  if (!selectedRecord) {
+    showPaymentToast('Select a returned contract before countersigning it.', 'warning')
+    return
+  }
+  if (normalizeBusinessContractStatus(selectedRecord?.status) !== 'applicant_signed') {
+    showPaymentToast('Only contracts already signed by the applicant can be countersigned by the business.', 'warning')
+    return
+  }
+  if (activeBusinessContractSigningId.value) return
+
+  try {
+    activeBusinessContractSigningId.value = String(selectedRecord.id || '').trim()
+    await signBusinessContractRecord(String(selectedRecord.id || '').trim(), {
+      businessSignatureName: businessContractSignatureName.value || authUser.value?.name || businessName.value,
+      businessSignatureDataUrl: signatureDataUrl,
+    })
+    showPaymentToast(`Contract completed for ${selectedContractSigningRow.value?.name || 'the applicant'}.`, 'success')
+  } catch (error) {
+    showPaymentToast(error instanceof Error ? error.message : 'Unable to countersign this contract right now.', 'error')
+  } finally {
+    activeBusinessContractSigningId.value = ''
+  }
+}
+
 const fallbackTrainingTemplateAssignments = [
   {
     id: 'training-assignee-001',
@@ -7235,7 +8376,13 @@ const formatBusinessWorkspaceDate = (value) => {
 
 const isApprovedBusinessApplication = (application = {}) => {
   const normalizedStatus = normalizeUserOverviewValue(application?.status || 'pending')
-  return ['accepted', 'approved', 'hired'].includes(normalizedStatus)
+  return (
+    ['accepted', 'approved', 'hired'].includes(normalizedStatus)
+    || normalizedStatus.includes('accept')
+    || normalizedStatus.includes('approv')
+    || normalizedStatus.includes('hire')
+    || normalizedStatus.includes('onboard')
+  )
 }
 
 const syncApprovedApplicantProfilesFromApplications = () => {
@@ -9267,6 +10414,23 @@ const openSidebarGroup = (group) => {
     : [...expandedSidebarGroups.value, group.id]
 }
 
+const resetBusinessSectionViewport = () => {
+  if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' })
+  }
+
+  const contentElement = businessContentRef.value
+  if (!contentElement) return
+
+  if (typeof contentElement.scrollTo === 'function') {
+    contentElement.scrollTo({ top: 0, left: 0, behavior: 'auto' })
+    return
+  }
+
+  contentElement.scrollTop = 0
+  contentElement.scrollLeft = 0
+}
+
 const handleSidebarSectionClick = (item) => {
   if (!item) return
 
@@ -9286,6 +10450,9 @@ const handleSidebarSectionClick = (item) => {
     persistSeenPremiumNavItems()
   }
 
+  void nextTick(() => {
+    resetBusinessSectionViewport()
+  })
   void syncBusinessSecurityRouteState()
 }
 
@@ -10437,6 +11604,19 @@ const recruitmentBindings = computed(() => ({
   setJobPostingLanguageDropdownElement,
 }))
 
+const jobPostApprovalBindings = computed(() => ({
+  pendingJobPostApprovals: pendingJobPostApprovals.value,
+  canEditBusinessModule,
+  canViewBusinessModule,
+  isPostedJobsLoading: isPostedJobsLoading.value,
+  postedJobsSyncMessage: postedJobsSyncMessage.value,
+  resolvePostedJobStatusClass,
+  openPendingJobPostReview,
+  isJobPostApprovalPending,
+  approvePendingJobPost,
+  hasOwnerWorkspaceAccess: hasOwnerWorkspaceAccess.value,
+}))
+
 const applicantBindings = computed(() => ({
   businessApplicantHighlights: businessApplicantHighlights.value,
   applicantManagementFilters,
@@ -10446,6 +11626,39 @@ const applicantBindings = computed(() => ({
   filteredApplicantManagementRows: filteredApplicantManagementRows.value,
   openApplicantManagementDecision,
   requestApproveApplicantManagementApplication,
+  openIssueOfferModal,
+}))
+
+const issueOfferBindings = computed(() => ({
+  rows: issueOfferQueueRows.value,
+  canEditBusinessModule,
+  openIssueOfferModal,
+}))
+
+const contractSigningBindings = computed(() => ({
+  overviewCards: contractSigningOverviewCards.value,
+  filterChips: contractSigningFilterChips.value,
+  activeFilter: contractSigningFilter.value,
+  setFilter: (value) => { contractSigningFilter.value = String(value || 'all').trim() || 'all' },
+  syncLabel: contractSigningLastSyncedLabel.value,
+  traceSummary: contractSigningTraceSummary.value,
+  refreshQueue: refreshContractSigningQueue,
+  rows: filteredContractSigningQueueRows.value,
+  selectedRowId: contractSigningSelectedRowId.value,
+  selectRow: selectContractSigningRow,
+  sendContractToApplicant,
+  selectedRow: selectedContractSigningRow.value,
+  selectedRecord: selectedContractSigningRecord.value,
+  contractDraft: businessContractDraft.value,
+  setContractDraftField,
+  restoreContractDraft: restoreSelectedContractSigningDraft,
+  saveAndSendBusinessContract,
+  isBusinessContractSaving: isBusinessContractSaving.value,
+  canEditBusinessModule,
+  businessContractSignatureName: businessContractSignatureName.value,
+  setBusinessContractSignatureName: (value) => { businessContractSignatureName.value = value },
+  activeBusinessContractSigningId: activeBusinessContractSigningId.value,
+  completeBusinessContractSigning,
 }))
 
 const teamMemberBindings = computed(() => ({
@@ -10631,6 +11844,24 @@ const trainingBindings = computed(() => ({
   completeTrainingTrackingAssignment,
 }))
 
+const profileBindings = computed(() => ({
+  profileForm: profileForm.value,
+  businessInitials: businessInitials.value,
+  businessName: businessName.value,
+  businessEmail: businessEmail.value,
+  businessCategory: businessCategory.value,
+  businessLocation: businessLocation.value,
+  businessContactPerson: authUser.value?.name || '',
+  isProfileAvatarLoading: isProfileAvatarLoading.value,
+  isProfileAvatarReady: isProfileAvatarReady.value,
+  setProfileAvatarInputElement,
+  handleProfileAvatarChange,
+  openProfileAvatarPicker,
+  removeProfileAvatar,
+  syncProfileFormFromAuthUser,
+  saveBusinessProfile,
+}))
+
 const modalBindings = computed(() => ({
   isApplicantManagementModalOpen: isApplicantManagementModalOpen.value,
   closeApplicantManagementModal,
@@ -10697,13 +11928,30 @@ const modalBindings = computed(() => ({
 
 // Auth guard at initial hydration ang nagse-set ng tamang employer session bago buksan ang workspace.
 const ensureEmployerAccess = async () => {
-  const access = await resolveApprovedEmployerSession('business')
-  if (!access.allowed || !access.user) {
-    await router.replace(access.redirect || '/login')
-    return
-  }
+  try {
+    const access = await withBusinessWorkspaceAccessTimeout(resolveApprovedEmployerSession('business'))
+    if (!access.allowed || !access.user) {
+      authUser.value = null
+      await router.replace(access.redirect || '/login')
+      return false
+    }
 
-  authUser.value = access.user
+    authUser.value = access.user
+    return true
+  } catch (error) {
+    const fallbackUser = resolveBusinessWorkspaceFallbackUser()
+    if (fallbackUser) {
+      authUser.value = fallbackUser
+      console.warn('[business-workspace] Falling back to the stored business session while access checks recover.', error)
+      return true
+    }
+
+    throw error
+  }
+}
+
+const openBusinessLogin = async () => {
+  await router.replace('/login')
 }
 
 const startAuthUserProfileSync = () => {
@@ -10775,9 +12023,35 @@ const startBusinessCoreStartupSync = () => {
   startBusinessMemberEmployerSync()
   startWorkspaceJobPostsSync()
   startBusinessJobApplicationsFirestoreSync()
+  startBusinessJobOfferFirestoreSync()
+  startBusinessContractFirestoreSync()
   restoreAdminPlanCatalog()
   restoreBusinessProfileState()
   syncProfileFormFromAuthUser()
+}
+
+const bindBusinessWorkspaceListeners = () => {
+  if (isBusinessWorkspaceListenersBound) return
+
+  document.addEventListener('click', closeProfileMenu)
+  document.addEventListener('click', closeJobPostingDropdownOnOutsideClick)
+  window.addEventListener('message', handleMockPaymentMessage)
+  window.addEventListener('storage', handleBusinessSubscriptionStorageChange)
+  window.addEventListener('resize', updatePremiumGuideLayout)
+  window.addEventListener('scroll', updatePremiumGuideLayout, true)
+  isBusinessWorkspaceListenersBound = true
+}
+
+const unbindBusinessWorkspaceListeners = () => {
+  if (!isBusinessWorkspaceListenersBound) return
+
+  document.removeEventListener('click', closeProfileMenu)
+  document.removeEventListener('click', closeJobPostingDropdownOnOutsideClick)
+  window.removeEventListener('message', handleMockPaymentMessage)
+  window.removeEventListener('storage', handleBusinessSubscriptionStorageChange)
+  window.removeEventListener('resize', updatePremiumGuideLayout)
+  window.removeEventListener('scroll', updatePremiumGuideLayout, true)
+  isBusinessWorkspaceListenersBound = false
 }
 
 const scheduleBusinessDeferredStartup = (identity = currentBusinessAccountIdentity.value) => {
@@ -10832,27 +12106,41 @@ const scheduleBusinessDeferredStartup = (identity = currentBusinessAccountIdenti
   }, 660)
 }
 
+const bootBusinessWorkspace = async () => {
+  isBusinessWorkspaceBooting.value = true
+  businessWorkspaceBootError.value = ''
+  if (businessAccessRealtimeTimerId) {
+    clearInterval(businessAccessRealtimeTimerId)
+    businessAccessRealtimeTimerId = null
+  }
+
+  try {
+    const hasAccess = await ensureEmployerAccess()
+    if (!hasAccess) return
+
+    seenBusinessNotificationIds.value = readSeenBusinessNotificationIds()
+    businessAccessRealtimeTimerId = window.setInterval(() => {
+      businessRealtimeNow.value = Date.now()
+    }, 1000)
+
+    startAuthUserProfileSync()
+    startBusinessCoreStartupSync()
+    void hydrateBusinessWorkspaceUi()
+    scheduleBusinessDeferredStartup(currentBusinessAccountIdentity.value)
+    bindBusinessWorkspaceListeners()
+  } catch (error) {
+    businessWorkspaceBootError.value = resolveBusinessStartupSyncMessage(
+      error,
+      'We could not load the business workspace right now. Please try again.',
+    )
+  } finally {
+    isBusinessWorkspaceBooting.value = false
+  }
+}
+
 // Pag mount, core subscriptions muna para mabilis ang first render; heavy sync tasks naka-defer.
 onMounted(async () => {
-  await ensureEmployerAccess()
-  if (!authUser.value) return
-
-  seenBusinessNotificationIds.value = readSeenBusinessNotificationIds()
-  businessAccessRealtimeTimerId = window.setInterval(() => {
-    businessRealtimeNow.value = Date.now()
-  }, 1000)
-
-  startAuthUserProfileSync()
-  startBusinessCoreStartupSync()
-  void hydrateBusinessWorkspaceUi()
-  scheduleBusinessDeferredStartup(currentBusinessAccountIdentity.value)
-
-  document.addEventListener('click', closeProfileMenu)
-  document.addEventListener('click', closeJobPostingDropdownOnOutsideClick)
-  window.addEventListener('message', handleMockPaymentMessage)
-  window.addEventListener('storage', handleBusinessSubscriptionStorageChange)
-  window.addEventListener('resize', updatePremiumGuideLayout)
-  window.addEventListener('scroll', updatePremiumGuideLayout, true)
+  await bootBusinessWorkspace()
 })
 
 watch(authUser, () => {
@@ -10985,7 +12273,12 @@ watch(activeSection, (nextSection) => {
   if (!['profile', 'subscriptions'].includes(nextSection) && !availableSidebarSectionIds.value.includes(nextSection)) {
     activeSection.value = resolveFirstAvailableBusinessSection()
     activeSidebarGroup.value = sidebarGroups.value[0]?.id || 'dashboard'
+    return
   }
+
+  void nextTick(() => {
+    resetBusinessSectionViewport()
+  })
 })
 
 watch(currentBusinessAccountIdentity, (nextIdentity, previousIdentity) => {
@@ -11069,6 +12362,17 @@ watch(approvedApplicantTemplateAssignments, () => {
 watch(businessInterviewSchedules, () => {
   rebuildTrainingAssignments()
 }, { deep: true })
+
+watch(contractSigningQueueRows, (rows) => {
+  if (!rows.length) {
+    contractSigningSelectedRowId.value = ''
+    businessContractDraft.value = createDefaultBusinessContractDraft()
+    return
+  }
+
+  if (rows.some((row) => row.id === contractSigningSelectedRowId.value)) return
+  selectContractSigningRow(rows[0].id)
+}, { deep: true, immediate: true })
 
 watch(() => businessInterviewSchedulingForm.value.selectedJobKey, () => {
   businessInterviewSchedulingForm.value = {
@@ -11207,15 +12511,12 @@ onBeforeUnmount(() => {
   stopBusinessMemberEmployerSync()
   stopWorkspaceJobsSync()
   stopBusinessJobApplicationsSync()
+  stopBusinessJobOfferSync()
+  stopBusinessContractSync()
   stopBusinessInterviewSchedulesSync()
   stopBusinessPaymentHistorySync()
   stopApplicantAssessmentScoreSync()
-  document.removeEventListener('click', closeProfileMenu)
-  document.removeEventListener('click', closeJobPostingDropdownOnOutsideClick)
-  window.removeEventListener('message', handleMockPaymentMessage)
-  window.removeEventListener('storage', handleBusinessSubscriptionStorageChange)
-  window.removeEventListener('resize', updatePremiumGuideLayout)
-  window.removeEventListener('scroll', updatePremiumGuideLayout, true)
+  unbindBusinessWorkspaceListeners()
   resetPaymentLoadingState()
   clearPaymentToastTimeout()
   clearAccessNoticeTimeout()
@@ -11230,49 +12531,84 @@ onBeforeUnmount(() => {
   <div
     class="business-workspace"
   >
-    <Transition name="business-toast">
-      <div
-        v-if="paymentToast.visible"
-        class="business-toast"
-        :class="paymentToast.tone"
-        role="status"
-        aria-live="polite"
-      >
-        <div class="business-toast__icon" :class="paymentToast.tone" aria-hidden="true">
-          <i
-            :class="
-              paymentToast.tone === 'error'
-                ? 'bi bi-x-circle-fill'
-                : paymentToast.tone === 'warning'
-                  ? 'bi bi-exclamation-triangle-fill'
-                  : 'bi bi-check-circle-fill'
-            "
-          />
+    <section
+      v-if="shouldShowBusinessWorkspaceState"
+      class="business-route-state business-route-state--page"
+      :class="`is-${businessWorkspaceState.tone}`"
+      :role="businessWorkspaceState.tone === 'error' ? 'alert' : 'status'"
+      :aria-live="businessWorkspaceState.tone === 'error' ? 'assertive' : 'polite'"
+    >
+      <div class="business-route-state__card" :class="{ 'business-route-state__card--error': businessWorkspaceState.tone === 'error' }">
+        <div class="business-route-state__icon" aria-hidden="true">
+          <i :class="businessWorkspaceState.tone === 'error' ? 'bi bi-exclamation-octagon-fill' : 'bi bi-buildings-fill'" />
         </div>
-        <div class="business-toast__copy">
-          <strong>{{ paymentToast.title }}</strong>
-          <span>{{ paymentToast.message }}</span>
-        </div>
-        <div class="business-toast__actions">
+        <strong>{{ businessWorkspaceState.title }}</strong>
+        <p>{{ businessWorkspaceState.description }}</p>
+        <div v-if="businessWorkspaceState.showRetry || businessWorkspaceState.showLoginAction" class="business-route-state__actions">
           <button
-            v-for="action in paymentToast.actions"
-            :key="`${action.label}-${action.variant}`"
+            v-if="businessWorkspaceState.showRetry"
             type="button"
-            class="business-toast__action"
-            :class="`is-${action.variant}`"
-            @click="handlePaymentToastAction(action)"
+            class="business-route-state__button business-route-state__button--primary"
+            @click="bootBusinessWorkspace"
           >
-            {{ action.label }}
+            {{ businessWorkspaceState.actionLabel }}
           </button>
-          <button type="button" class="business-toast__close" aria-label="Close notification" @click="closePaymentToast">
-            <i class="bi bi-x-lg" />
+          <button
+            v-if="businessWorkspaceState.showLoginAction"
+            type="button"
+            class="business-route-state__button business-route-state__button--secondary"
+            @click="openBusinessLogin"
+          >
+            Back to Login
           </button>
         </div>
       </div>
-    </Transition>
+    </section>
 
-    <Transition name="business-guide">
-      <div v-if="isPremiumWelcomeGuideVisible" class="business-guide" aria-live="polite">
+    <template v-else>
+      <Transition name="business-toast">
+        <div
+          v-if="paymentToast.visible"
+          class="business-toast"
+          :class="paymentToast.tone"
+          role="status"
+          aria-live="polite"
+        >
+          <div class="business-toast__icon" :class="paymentToast.tone" aria-hidden="true">
+            <i
+              :class="
+                paymentToast.tone === 'error'
+                  ? 'bi bi-x-circle-fill'
+                  : paymentToast.tone === 'warning'
+                    ? 'bi bi-exclamation-triangle-fill'
+                    : 'bi bi-check-circle-fill'
+              "
+            />
+          </div>
+          <div class="business-toast__copy">
+            <strong>{{ paymentToast.title }}</strong>
+            <span>{{ paymentToast.message }}</span>
+          </div>
+          <div class="business-toast__actions">
+            <button
+              v-for="action in paymentToast.actions"
+              :key="`${action.label}-${action.variant}`"
+              type="button"
+              class="business-toast__action"
+              :class="`is-${action.variant}`"
+              @click="handlePaymentToastAction(action)"
+            >
+              {{ action.label }}
+            </button>
+            <button type="button" class="business-toast__close" aria-label="Close notification" @click="closePaymentToast">
+              <i class="bi bi-x-lg" />
+            </button>
+          </div>
+        </div>
+      </Transition>
+
+      <Transition name="business-guide">
+        <div v-if="isPremiumWelcomeGuideVisible" class="business-guide" aria-live="polite">
         <div class="business-guide__backdrop" />
         <div v-if="premiumGuideTargetRect" class="business-guide__spotlight" :style="premiumGuideSpotlightStyle" />
         <div
@@ -11315,17 +12651,17 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </div>
-      </div>
-    </Transition>
+        </div>
+      </Transition>
 
-    <BSidebar v-bind="sidebarBindings" />
+      <BSidebar v-bind="sidebarBindings" />
 
-    <section class="business-main">
-      <BNavbar v-bind="navbarBindings" />
+      <section class="business-main">
+        <BNavbar v-bind="navbarBindings" />
 
 
 
-      <main class="business-content">
+      <main ref="businessContentRef" class="business-content">
         <Transition name="business-section" mode="out-in">
           <div
             :key="activeSection"
@@ -11357,113 +12693,11 @@ onBeforeUnmount(() => {
             </Transition>
 
             <BRecruitment v-else-if="activeSection === 'job-posting'" v-bind="recruitmentBindings" />
-
-            <section v-else-if="activeSection === 'job-post-approval'" class="business-job-post business-job-approval">
-              <div class="business-job-post__lead">
-                <div class="business-job-post__copy">
-                  <p class="business-job-post__eyebrow">Recruitment</p>
-                  <h2>Job Post Approval</h2>
-                  <p>Review pending job posts submitted by workspace users before they go live on the public job feed.</p>
-                  <div class="business-job-post__lead-meta">
-                    <span class="business-job-post__lead-chip">
-                      <i class="bi bi-hourglass-split" aria-hidden="true" />
-                      {{ pendingJobPostApprovals.length }} pending
-                    </span>
-                    <span class="business-job-post__lead-chip">
-                      <i class="bi bi-shield-check" aria-hidden="true" />
-                      {{ canEditBusinessModule('job-post-approval') ? 'Approval access' : 'View only' }}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              <article class="business-job-post__panel">
-                <div class="business-job-post__panel-head">
-                  <div class="business-job-post__panel-title-wrap">
-                    <p class="business-job-post__tips-label">Pending Queue</p>
-                    <strong>Workspace-created job posts</strong>
-                  </div>
-                  <span class="business-job-post__panel-chip">{{ pendingJobPostApprovals.length }} waiting</span>
-                </div>
-
-                <div class="business-job-post__posted-list">
-                  <p v-if="isPostedJobsLoading" class="business-job-post__posted-empty">
-                    Loading pending job posts...
-                  </p>
-                  <p v-else-if="postedJobsSyncMessage" class="business-job-post__posted-empty">
-                    {{ postedJobsSyncMessage }}
-                  </p>
-                  <p v-else-if="!pendingJobPostApprovals.length" class="business-job-post__posted-empty">
-                    No pending job posts need approval right now.
-                  </p>
-                  <article v-for="job in pendingJobPostApprovals" v-else :key="`${job.id}-approval`" class="business-job-post__posted-row business-job-approval__row">
-                    <div class="business-job-post__posted-main">
-                      <div class="business-job-post__posted-top">
-                        <div class="business-job-post__posted-heading">
-                          <strong>{{ job.title }}</strong>
-                          <span class="business-job-post__status" :class="resolvePostedJobStatusClass(job.status)">{{ job.status }}</span>
-                        </div>
-                      </div>
-                      <p class="business-job-approval__creator">
-                        Submitted by <strong>{{ job.creatorName }}</strong>
-                        <span>{{ job.creatorRoleLabel }}</span>
-                      </p>
-                      <small>{{ job.submitted }}</small>
-                    </div>
-
-                    <div class="business-job-post__posted-details">
-                      <div class="business-job-post__posted-detail">
-                        <span>Category</span>
-                        <strong>{{ job.category }}</strong>
-                      </div>
-                      <div class="business-job-post__posted-detail">
-                        <span>Location</span>
-                        <strong>{{ job.location }}</strong>
-                      </div>
-                      <div class="business-job-post__posted-detail">
-                        <span>Type</span>
-                        <strong>{{ job.workType }}</strong>
-                      </div>
-                      <div class="business-job-post__posted-detail">
-                        <span>Vacancies</span>
-                        <strong>{{ job.vacancies }}</strong>
-                      </div>
-                      <div class="business-job-post__posted-detail">
-                        <span>Salary</span>
-                        <strong>{{ job.salary }}</strong>
-                      </div>
-                    </div>
-
-                    <div class="business-job-approval__actions">
-                      <button
-                        v-if="canViewBusinessModule('job-posting')"
-                        type="button"
-                        class="business-job-post__button business-job-post__button--ghost"
-                        @click="openPendingJobPostReview(job.id)"
-                      >
-                        <i class="bi bi-eye" aria-hidden="true" />
-                        Review Details
-                      </button>
-                      <button
-                        type="button"
-                        class="business-job-post__button"
-                        :disabled="isJobPostApprovalPending(job.id) || !job.canApprove"
-                        @click="approvePendingJobPost(job.id)"
-                      >
-                        <i class="bi bi-check2-circle" aria-hidden="true" />
-                        {{ isJobPostApprovalPending(job.id) ? 'Publishing...' : 'Approve & Publish' }}
-                      </button>
-                    </div>
-
-                    <p v-if="job.isSelfSubmitted && !hasOwnerWorkspaceAccess" class="business-job-approval__note">
-                      Another approver or the business owner needs to publish job posts you submitted.
-                    </p>
-                  </article>
-                </div>
-              </article>
-            </section>
+            <BJobPostApproval v-else-if="activeSection === 'job-post-approval'" v-bind="jobPostApprovalBindings" />
 
             <BApplicant v-else-if="activeSection === 'applicant-management'" v-bind="applicantBindings" />
+            <BIssueOffer v-else-if="activeSection === 'issue-offer'" v-bind="issueOfferBindings" />
+            <BContractSigning v-else-if="activeSection === 'contract-signing'" v-bind="contractSigningBindings" />
 
             <BTeamMember
               v-else-if="activeSection === 'user-overview' || activeSection === 'create-user' || activeSection === 'add-employee'"
@@ -11677,130 +12911,142 @@ onBeforeUnmount(() => {
             />
             <BInterview v-else-if="activeSection === 'interview-scheduling'" v-bind="interviewBindings" />
             <BTraining v-else-if="activeSection === 'training-templates'" v-bind="trainingBindings" />
-            <section v-else-if="activeSection === 'profile'" class="business-profile">
-              <div class="business-profile__header">
-                <div>
-                  <h2>Business Profile</h2>
-                  <p>Manage the details shown for your business account and workspace identity.</p>
-                </div>
-                <div class="business-profile__badge">
-                  <i class="bi bi-buildings" aria-hidden="true" />
-                  <span>Business Account</span>
-                </div>
-              </div>
-
-              <div class="business-profile__grid">
-                <article class="business-profile__card">
-                  <h3>Company Information</h3>
-                  <div class="business-profile__avatar-section">
-                    <div class="business-profile__avatar-shell" :class="{ 'is-loading': isProfileAvatarLoading }">
-                      <img
-                        v-if="profileForm.avatar"
-                        :src="profileForm.avatar"
-                        alt="Business profile avatar"
-                        class="business-profile__avatar-image"
-                        :class="{ 'is-visible': isProfileAvatarReady || isProfileAvatarLoading }"
-                      />
-                      <div v-if="isProfileAvatarLoading" class="business-profile__avatar-loader" aria-hidden="true" />
-                      <span v-else>{{ businessInitials }}</span>
-                    </div>
-                    <div class="business-profile__avatar-copy">
-                      <strong>Profile Photo</strong>
-                      <span>Upload your business image or logo to update the account avatar.</span>
-                    </div>
-                    <div class="business-profile__avatar-actions">
-                      <input
-                        ref="profileAvatarInputRef"
-                        type="file"
-                        accept="image/png,image/jpeg,image/jpg,image/webp"
-                        class="business-profile__avatar-input"
-                        @change="handleProfileAvatarChange"
-                      />
-                      <button type="button" class="business-profile__secondary" :disabled="isProfileAvatarLoading" @click="openProfileAvatarPicker">
-                        {{ isProfileAvatarLoading ? 'Loading image...' : profileForm.avatar ? 'Change Photo' : 'Upload Photo' }}
-                      </button>
-                      <button
-                        v-if="profileForm.avatar"
-                        type="button"
-                        class="business-profile__secondary business-profile__secondary--danger"
-                        :disabled="isProfileAvatarLoading"
-                        @click="removeProfileAvatar"
-                      >
-                        Remove Photo
-                      </button>
-                    </div>
-                  </div>
-                  <div class="business-profile__form">
-                    <label class="business-profile__field">
-                      <span>Company Name</span>
-                      <input v-model="profileForm.companyName" type="text" placeholder="Enter company name" />
-                    </label>
-                    <label class="business-profile__field">
-                      <span>Business Email</span>
-                      <input v-model="profileForm.email" type="email" placeholder="Enter business email" />
-                    </label>
-                    <label class="business-profile__field">
-                      <span>Category</span>
-                      <input v-model="profileForm.category" type="text" placeholder="Enter business category" />
-                    </label>
-                    <label class="business-profile__field">
-                      <span>Location</span>
-                      <input v-model="profileForm.location" type="text" placeholder="Enter business location" />
-                    </label>
-                    <label class="business-profile__field business-profile__field--full">
-                      <span>Contact Person</span>
-                      <input v-model="profileForm.contactPerson" type="text" placeholder="Enter contact person name" />
-                    </label>
-                  </div>
-                  <div class="business-profile__actions">
-                    <button type="button" class="business-profile__secondary" @click="syncProfileFormFromAuthUser">Reset</button>
-                    <button type="button" class="business-profile__primary" @click="saveBusinessProfile">Save Changes</button>
-                  </div>
-                </article>
-
-                <aside class="business-profile__card business-profile__card--preview">
-                  <h3>Profile Preview</h3>
-                  <div class="business-profile__preview">
-                    <div class="business-profile__preview-avatar" :class="{ 'is-loading': isProfileAvatarLoading }">
-                      <img
-                        v-if="profileForm.avatar"
-                        :src="profileForm.avatar"
-                        alt="Business profile preview avatar"
-                        class="business-profile__preview-avatar-image"
-                        :class="{ 'is-visible': isProfileAvatarReady || isProfileAvatarLoading }"
-                      />
-                      <template v-else>{{ businessInitials }}</template>
-                    </div>
-                    <strong>{{ profileForm.companyName || businessName }}</strong>
-                    <span>{{ profileForm.email || businessEmail }}</span>
-                  </div>
-                  <div class="business-profile__meta">
-                    <div class="business-profile__meta-row">
-                      <span>Category</span>
-                      <strong>{{ profileForm.category || businessCategory }}</strong>
-                    </div>
-                    <div class="business-profile__meta-row">
-                      <span>Location</span>
-                      <strong>{{ profileForm.location || businessLocation }}</strong>
-                    </div>
-                    <div class="business-profile__meta-row">
-                      <span>Contact Person</span>
-                      <strong>{{ profileForm.contactPerson || authUser?.name || 'Not set' }}</strong>
-                    </div>
-                  </div>
-                </aside>
-              </div>
-            </section>
+            <BProfile v-else-if="activeSection === 'profile'" v-bind="profileBindings" />
 
 
           </div>
         </Transition>
       </main>
-    </section>
+      </section>
 
-    <BModals v-bind="modalBindings" />
+      <BModals v-bind="modalBindings" />
+      <BusinessIssueOffer
+        :is-open="isBusinessIssueOfferOpen"
+        :candidate="selectedBusinessIssueOfferCandidate"
+        :is-submitting="isBusinessJobOfferSaving"
+        :form="businessIssueOfferDraft"
+        :form-error="businessIssueOfferFormError"
+        :submit-label="selectedBusinessIssueOfferCandidate?.offer ? 'Update Offer' : 'Send Offer'"
+        :min-date="businessIssueOfferMinDate"
+        @close="closeIssueOfferModal"
+        @submit="submitBusinessIssueOffer"
+        @update:form-title="setBusinessIssueOfferField('offerTitle', $event)"
+        @update:form-compensation="setBusinessIssueOfferField('compensation', $event)"
+        @update:form-start-date="setBusinessIssueOfferField('startDate', $event)"
+        @update:form-response-deadline="setBusinessIssueOfferField('responseDeadline', $event)"
+        @update:form-offer-letter="setBusinessIssueOfferField('offerLetter', $event)"
+      />
+    </template>
   </div>
 </template>
 
+<style scoped>
+.business-route-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
 
+.business-route-state--page {
+  min-height: 100vh;
+  padding: 2rem;
+}
+
+.business-route-state--section {
+  min-height: 22rem;
+  padding: 1.5rem 0;
+}
+
+.business-route-state__card {
+  width: min(36rem, 100%);
+  padding: 1.75rem;
+  border-radius: 1.5rem;
+  border: 1px solid rgba(25, 135, 84, 0.14);
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 22px 50px rgba(15, 23, 42, 0.08);
+  text-align: center;
+}
+
+.business-route-state__card--compact {
+  width: min(30rem, 100%);
+  padding: 1.5rem;
+}
+
+.business-route-state__card--error {
+  border-color: rgba(185, 28, 28, 0.18);
+}
+
+.business-route-state__icon {
+  width: 3.5rem;
+  height: 3.5rem;
+  margin: 0 auto 1rem;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  color: #198754;
+  background: rgba(25, 135, 84, 0.12);
+  font-size: 1.35rem;
+}
+
+.business-route-state__card--error .business-route-state__icon {
+  color: #b91c1c;
+  background: rgba(185, 28, 28, 0.1);
+}
+
+.business-route-state__card strong {
+  display: block;
+  color: #153326;
+  font-size: 1.2rem;
+}
+
+.business-route-state__card p {
+  margin: 0.75rem 0 0;
+  color: #4b6358;
+  line-height: 1.6;
+}
+
+.business-route-state__actions {
+  margin-top: 1.2rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.business-route-state__button {
+  border: 0;
+  border-radius: 999px;
+  padding: 0.8rem 1.1rem;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.business-route-state__button--primary {
+  color: #fff;
+  background: linear-gradient(135deg, #198754, #2f9f6c);
+}
+
+.business-route-state__button--secondary {
+  color: #153326;
+  background: rgba(25, 135, 84, 0.12);
+}
+
+.business-route-state__spinner {
+  width: 2.4rem;
+  height: 2.4rem;
+  margin: 0 auto 1rem;
+  border-radius: 999px;
+  border: 3px solid rgba(25, 135, 84, 0.16);
+  border-top-color: #198754;
+  animation: business-route-state-spin 0.82s linear infinite;
+}
+
+@keyframes business-route-state-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+</style>
 

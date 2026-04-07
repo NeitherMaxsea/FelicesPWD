@@ -1,6 +1,14 @@
+<script setup>
+import BusinessSubscirptionPayment from '@/modules/Employer/Business/business_SubscirptionPayment.vue'
+</script>
+
 <template>
-  <section class="business-payment">
-    <slot name="main" />
-    <slot name="summary" />
-  </section>
+  <BusinessSubscirptionPayment>
+    <template #main>
+      <slot name="main" />
+    </template>
+    <template #summary>
+      <slot name="summary" />
+    </template>
+  </BusinessSubscirptionPayment>
 </template>
